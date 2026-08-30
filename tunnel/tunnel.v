@@ -1,0 +1,164 @@
+// Module tunnel forwards a local Unix socket to the container engine socket
+// of a remote host, using the system ssh client.
+//
+// Delegating to ssh rather than speaking the protocol ourselves is
+// deliberate: it gives ~/.ssh/config, agent forwarding, jump hosts and
+// hardware keys for free.
+//
+// The local end is a socket file rather than a loopback port on purpose. A
+// TCP port has no owner and no mode, so every process on the machine could
+// reach it, and the engine behind it authenticates no one: its security rests
+// entirely on the permissions of its socket. A socket file in a 0700
+// directory keeps that guarantee.
+module tunnel
+
+import net.unix
+import os
+import time
+
+// ready_timeout bounds how long open waits for ssh to establish the forward.
+const ready_timeout = 10 * time.second
+
+// poll_interval separates two attempts while waiting for the forward.
+const poll_interval = 50 * time.millisecond
+
+// discover_socket asks the remote host which container engine socket it has.
+// The answer is stable for a given host and worth caching.
+pub fn discover_socket(host string) !string {
+	// The candidates are tried in order of least privilege: a rootless socket
+	// grants its owner's containers, where /var/run/docker.sock grants root
+	// on the host. The first one that exists wins.
+	//
+	// Three layers quote this probe: V escapes `\$` so the string reaches the
+	// shell intact, the outer single quotes keep the local shell from
+	// expanding it, and the remote shell is the only one that evaluates it.
+	// This is the one place a shell is involved, and it runs no user input.
+	probe := '\'r="\${XDG_RUNTIME_DIR:-/run/user/\$(id -u)}"; for s in "\$r/podman/podman.sock" "\$r/docker.sock" /var/run/docker.sock; do [ -S "\$s" ] && echo "\$s" && exit 0; done\''
+	result := os.execute('${ssh_path()!} -- ${os.quoted_path(host)} ${probe}')
+	if result.exit_code != 0 {
+		return error('asking ${host} for its engine socket: ${result.output.trim_space()}')
+	}
+
+	socket := result.output.trim_space()
+	if socket == '' {
+		return error('no container engine socket on ${host}: expected a rootless Podman or Docker socket, or /var/run/docker.sock')
+	}
+	return socket
+}
+
+// open forwards local_socket to remote_socket on host and returns the pid of
+// the ssh process holding it. The process outlives the caller so that later
+// invocations reuse the same connection.
+// max_socket_path is the shortest limit a Unix socket address has across the
+// systems drc runs on. A path beyond it is truncated by the kernel rather
+// than refused, which would bind a socket nobody can find.
+const max_socket_path = 104
+
+pub fn open(host string, local_socket string, remote_socket string, ports []int) !int {
+	if local_socket.len >= max_socket_path {
+		return error('the socket path for this host is ${local_socket.len} characters, over the ${max_socket_path} a Unix socket allows: use a shorter host alias')
+	}
+	// ssh refuses to bind a path that already exists, and a leftover from a
+	// killed tunnel is exactly what we are replacing.
+	if os.exists(local_socket) {
+		os.rm(local_socket) or { return error('clearing ${local_socket}: ${err.msg()}') }
+	}
+	forward := '${local_socket}:${remote_socket}'
+
+	// `-E` sends ssh's own diagnostics to a file. Without it, its first log
+	// line would go to a pipe drc no longer reads, and ssh would die of
+	// SIGPIPE — a tunnel disappearing the moment it had something to say.
+	log := '${local_socket}.log'
+	os.rm(log) or {}
+
+	mut arguments := ['-N', '-o', 'ExitOnForwardFailure=yes', '-E', log, '-L', forward]
+	// A published port is bound to the host's loopback only, so it needs a
+	// forward of its own to be reachable from here.
+	for port in ports {
+		arguments << ['-L', '${port}:127.0.0.1:${port}']
+	}
+	arguments << ['--', host]
+
+	mut process := os.new_process(ssh_path()!)
+	process.set_args(arguments)
+	// ssh cannot prompt for anything once drc has exited, so its input is
+	// tied off.
+	process.set_stdin_path(null_device)
+	// Its own process group, so a Ctrl-C in the terminal that started drc
+	// does not take the tunnel down with it.
+	process.use_pgroup = true
+	// Its output goes to pipes drc owns rather than to whatever drc was
+	// given. Without this the tunnel inherits the caller's stdout and holds
+	// it open for its whole life, so `drc up alpine | tee log` would never
+	// return — the command has finished, but the pipe has not closed.
+	process.use_stdio_ctl = true
+	process.run()
+
+	if !wait_ready(local_socket, mut process) {
+		process.signal_kill()
+		complaint := os.read_file(log) or { '' }
+		os.rm(log) or {}
+		reason := if complaint.trim_space() == '' {
+			'no diagnostics from ssh'
+		} else {
+			complaint.trim_space()
+		}
+		return error('ssh did not forward ${forward}: ${reason}')
+	}
+	os.rm(log) or {}
+	// ssh creates the socket with the process umask; the directory is already
+	// private, and this closes the gap on either side of it. A failure here
+	// leaves the socket readable, which is the thing this design exists to
+	// prevent, so it is not swallowed.
+	os.chmod(local_socket, 0o600) or {
+		process.signal_kill()
+		return error('could not restrict ${local_socket}: ${err.msg()}')
+	}
+	return process.pid
+}
+
+// alive reports whether the tunnel recorded for pid still accepts
+// connections. Both checks matter: the pid may have been recycled by another
+// process, and ssh may still be running with a dead forward.
+pub fn alive(local_socket string, pid int) bool {
+	if local_socket == '' || pid == 0 || !process_exists(pid) {
+		return false
+	}
+	return reachable(local_socket)
+}
+
+// close terminates the ssh process holding the tunnel. A process that is
+// already gone is not an error.
+pub fn close(pid int) {
+	if pid != 0 && process_exists(pid) {
+		terminate(pid)
+	}
+}
+
+fn wait_ready(local_socket string, mut process os.Process) bool {
+	deadline := time.now().add(ready_timeout)
+	for time.now() < deadline {
+		if reachable(local_socket) {
+			return true
+		}
+		// No point waiting out the timeout for a process that has already
+		// given up; its log will say why.
+		if !process.is_alive() {
+			return false
+		}
+		time.sleep(poll_interval)
+	}
+	return false
+}
+
+fn reachable(local_socket string) bool {
+	mut conn := unix.connect_stream(local_socket) or { return false }
+	conn.close() or {}
+	return true
+}
+
+fn ssh_path() !string {
+	return os.find_abs_path_of_executable('ssh') or {
+		error('no ssh client found in PATH; install OpenSSH')
+	}
+}

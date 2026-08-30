@@ -1,0 +1,42 @@
+# Formatting, vetting, tests and an optimised build, on every push.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    name: Check on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup V
+        uses: vlang/setup-v@v1.7
+        with:
+          check-latest: true
+
+      - name: Formatting
+        run: v fmt -verify .
+
+      # `v vet` exits 0 even when it prints an error, so its output is what
+      # decides, not its status.
+      - name: Vet
+        run: |
+          output=$(v vet . 2>&1)
+          echo "$output"
+          test -z "$output"
+
+      - name: Tests
+        run: v test .
+
+      # `v test .` does not compile the command tree, so the build is its own
+      # step rather than an implied one.
+      - name: Build
+        run: v -prod . -o drc

@@ -1,0 +1,17 @@
+# Binaries
+drc
+main
+*.so
+*.dylib
+
+# Build output
+bin/
+
+# V compiler scratch directories
+.*.v3cc.*/
+
+# Editor and system metadata
+.DS_Store
+.idea/
+.vscode/
+*.iml

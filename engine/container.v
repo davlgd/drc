@@ -1,0 +1,205 @@
+module engine
+
+import json2
+import net.urllib
+
+// Container is the subset of a container's description that drc reports.
+pub struct Container {
+pub:
+	name   string
+	image  string
+	status string
+}
+
+pub struct ContainerSummary {
+	names  []string @[json: 'Names']
+	image  string @[json: 'Image']
+	status string @[json: 'Status']
+}
+
+pub struct CreateRequest {
+	image       string @[json: 'Image']
+	cmd         []string @[json: 'Cmd']
+	hostname    string @[json: 'Hostname']
+	exposed     map[string]EmptyObject @[json: 'ExposedPorts']
+	host_config HostConfig @[json: 'HostConfig']
+}
+
+// EmptyObject is the `{}` the API expects as the value of an exposed port.
+pub struct EmptyObject {}
+
+pub struct HostConfig {
+	port_bindings map[string][]PortBinding @[json: 'PortBindings']
+}
+
+pub struct PortBinding {
+	host_ip   string @[json: 'HostIp']
+	host_port string @[json: 'HostPort']
+}
+
+pub struct VersionBody {
+	version string @[json: 'Version']
+}
+
+// ping reports whether the engine answers, and is the cheapest way to tell a
+// live tunnel from a stale one.
+pub fn (c &Client) ping() ! {
+	c.do(path: '/_ping')!
+}
+
+// version reports the engine's own version string.
+pub fn (c &Client) version() !string {
+	response := c.do(path: '/version')!
+	return json2.decode[VersionBody](response.body.bytestr())!.version
+}
+
+// ensure_image pulls a reference unless the engine already has it. Pulling is
+// by far the slowest thing drc does, so it is skipped whenever possible.
+pub fn (c &Client) ensure_image(reference string) ! {
+	if c.has_image(reference) {
+		return
+	}
+	c.pull_image(reference)!
+}
+
+// create_container creates a container named name from reference, running cmd.
+//
+// Each published port is bound to the same number on the host's loopback
+// interface, never to a public one: reaching it is the tunnel's job, not the
+// network's.
+pub fn (c &Client) create_container(name string, reference string, cmd []string, ports []int) ! {
+	mut exposed := map[string]EmptyObject{}
+	mut bindings := map[string][]PortBinding{}
+	for port in ports {
+		key := '${port}/tcp'
+		exposed[key] = EmptyObject{}
+		bindings[key] = [PortBinding{
+			host_ip: '127.0.0.1'
+			host_port: '${port}'
+		}]
+	}
+
+	body := json2.encode(CreateRequest{
+		image: reference
+		cmd: cmd
+		hostname: name
+		exposed: exposed
+		host_config: HostConfig{
+			port_bindings: bindings
+		}
+	},
+		escape_unicode: true
+	)
+	c.do(
+		method: 'POST'
+		path: '/containers/create?name=${escape(name)}'
+		content_type: 'application/json'
+		body: body.bytes()
+	) or {
+		return error('creating ${name}: ${err.msg()}')
+	}
+}
+
+// start_container starts a created or stopped container. Starting one that is
+// already running is not an error.
+pub fn (c &Client) start_container(name string) ! {
+	c.do(method: 'POST', path: '/containers/${escape(name)}/start') or {
+		return error('starting ${name}: ${err.msg()}')
+	}
+}
+
+// remove_container deletes a container, stopping it first if needed.
+pub fn (c &Client) remove_container(name string) ! {
+	c.do(method: 'DELETE', path: '/containers/${escape(name)}?force=true') or {
+		return error('removing ${name}: ${err.msg()}')
+	}
+}
+
+// container_image returns the image a container was created from, or an empty
+// string when no container of that name exists.
+pub fn (c &Client) container_image(name string) !string {
+	response := c.do(path: '/containers/${escape(name)}/json') or {
+		if is_not_found(err) {
+			return ''
+		}
+		return err
+	}
+	return json2.decode[InspectBody](response.body.bytestr())!.config.image
+}
+
+pub struct InspectBody {
+	config InspectConfig @[json: 'Config']
+}
+
+pub struct InspectConfig {
+	image string @[json: 'Image']
+}
+
+// list_containers returns the containers whose name starts with prefix,
+// including stopped ones.
+pub fn (c &Client) list_containers(prefix string) ![]Container {
+	filters := escape('{"name":["${prefix}"]}')
+	response := c.do(path: '/containers/json?all=true&filters=${filters}') or {
+		return error('listing containers: ${err.msg()}')
+	}
+
+	summaries := json2.decode[[]ContainerSummary](response.body.bytestr())!
+	return summaries.map(Container{
+		name: if it.names.len > 0 { it.names[0].trim_left('/') } else { '?' }
+		image: it.image
+		status: it.status
+	}).filter(it.name.starts_with(prefix))
+}
+
+fn (c &Client) has_image(reference string) bool {
+	c.do(path: '/images/${escape(reference)}/json') or { return false }
+	return true
+}
+
+// pull_image streams a pull to completion. The engine answers 200 as soon as
+// the transfer starts, so failures only show up inside the stream and the
+// body must be read to the end before the image can be considered present.
+fn (c &Client) pull_image(reference string) ! {
+	name, tag := split_reference(reference)
+	query := 'fromImage=${escape(name)}&tag=${escape(tag)}'
+
+	response := c.do(method: 'POST', path: '/images/create?${query}') or {
+		return error('pulling ${reference}: ${err.msg()}')
+	}
+	for line in response.body.bytestr().split('\n') {
+		trimmed := line.trim_space()
+		if trimmed == '' {
+			continue
+		}
+		if progress := json2.decode[PullProgress](trimmed) {
+			if progress.error != '' {
+				return error('pulling ${reference}: ${progress.error}')
+			}
+		}
+	}
+}
+
+pub struct PullProgress {
+	error string
+}
+
+// split_reference separates an image reference into repository and tag,
+// defaulting to latest. Only the part after the last slash may hold a tag, so
+// a port in a registry host is not mistaken for one.
+fn split_reference(reference string) (string, string) {
+	// A digest is not a tag: `image@sha256:abc` must stay whole, or the pull
+	// would ask for an image called `image@sha256` tagged `abc`.
+	if reference.contains('@') {
+		return reference, ''
+	}
+	slash := reference.last_index('/') or { -1 }
+	colon := reference.last_index(':') or { -1 }
+	if colon > slash {
+		return reference[..colon], reference[colon + 1..]
+	}
+	return reference, 'latest'
+}
+
+fn escape(text string) string {
+	return urllib.query_escape(text)
+}

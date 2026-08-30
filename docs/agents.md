@@ -1,0 +1,61 @@
+# Disposable infrastructure for AI agents
+
+This is the case drc was built for. An agent that writes code needs somewhere to run it that is not your laptop.
+
+A place to compile against another distribution, install a package tree it should not install on your machine, run a test suite as root, or try something it is not sure about.
+
+Everything an agent needs from such a place, this tool gives it, and gives it in the shape an agent can consume.
+
+## A container in a third of a second
+
+About a third of a second for `up` when the image is already on the host, and roughly 200 ms for each command afterwards.
+
+That second figure is dominated by the engine's own `exec`, which costs the same when measured directly on the host. A bare API round trip is an order of magnitude cheaper, so the transport itself adds only tens of milliseconds.
+
+Fast enough that an agent can create a container per task and throw it away, rather than accumulating state it has to reason about.
+
+## Faithful arguments
+
+An agent composes commands programmatically, from strings it did not write. A tool that lets a remote shell re-parse them will eventually corrupt one — silently — and the agent will reason on the result.
+
+```console
+$ drc x printf '%s\n' 'a b' 'e$F' '$(hostname)' 'back\slash'
+a b
+e$F
+$(hostname)
+back\slash
+```
+
+Every one of those arrives as written, because the argument vector travels as a list over the API and no shell ever sees it.
+
+## Separated streams and a real exit code
+
+This is how an agent decides what happened. A tool that merges stdout and stderr, or that returns its own status instead of the command's, makes every decision downstream unreliable.
+
+```console
+$ drc sh 'echo OUT; echo ERR >&2; exit 42'
+OUT
+ERR
+$ echo $?
+42
+```
+
+drc keeps `1` for its own failures and `2` for a malformed command line, so those two values are the only ambiguity, and it is documented.
+
+## Nothing to provision
+
+An agent can be handed the binary and be productive. About a megabyte of it, where the container CLIs it replaces are tens of megabytes each.
+
+There is no local container runtime to install, no daemon to start, no configuration file to write. The remote host needs a container engine and an SSH login, which it either has or does not — `doctor` says which in one command.
+
+## A blast radius that stops at the container
+
+The code an agent writes runs on a machine that is not the one holding your keys, your source tree and your browser sessions. Inside that machine it runs in a container, and `rm` ends it.
+
+Worth knowing: reaching the engine socket means being able to create containers on that host, and a container can be given mounts. Point drc at a host you are willing to lose, not at your production server.
+
+[design.md](design.md) explains what the forwarded socket grants, and why it is a socket file rather than a port.
+
+## The same properties serve scripts
+
+None of this is specific to agents. A CI job or a shell script benefits from the same faithfulness. Agents are simply the users least able to recover from a tool that lies about what happened.

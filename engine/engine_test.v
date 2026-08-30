@@ -1,0 +1,102 @@
+module engine
+
+import json2
+
+// These cover the decisions that guard the filesystem and the registry:
+// where an archive entry is allowed to land, and how a reference is split.
+fn test_a_digest_is_not_a_tag() {
+	// `image@sha256:abc` must stay whole, or the pull would ask for an image
+	// called `image@sha256` tagged `abc`.
+	name, tag := split_reference('ghcr.io/owner/image@sha256:abc')
+	assert name == 'ghcr.io/owner/image@sha256:abc'
+	assert tag == ''
+}
+
+fn test_a_registry_port_is_not_a_tag() {
+	name, tag := split_reference('registry:5000/team/app')
+	assert name == 'registry:5000/team/app'
+	assert tag == 'latest'
+}
+
+fn test_a_tag_is_separated() {
+	name, tag := split_reference('docker.io/library/alpine:3.20')
+	assert name == 'docker.io/library/alpine'
+	assert tag == '3.20'
+}
+
+fn test_a_bare_name_gets_the_default_tag() {
+	name, tag := split_reference('alpine')
+	assert name == 'alpine'
+	assert tag == 'latest'
+}
+
+// resolve maps an archive entry to a local path. The property that matters is
+// containment: whatever the remote host calls an entry, it lands under the
+// destination.
+fn test_every_archive_entry_stays_under_the_destination() {
+	extractor := Extractor{
+		destination: '/tmp/dest'
+		into_directory: true
+	}
+	for name in ['../outside', 'a/../../outside', '/etc/passwd', 'a/b/../../../outside', './././x'] {
+		resolved := extractor.resolve(name)
+		assert resolved.starts_with('/tmp/dest'), '${name} resolved to ${resolved}'
+		assert !resolved.contains('/..'), '${name} resolved to ${resolved}'
+	}
+}
+
+fn test_ordinary_names_are_left_intact() {
+	extractor := Extractor{
+		destination: '/tmp/dest'
+		into_directory: true
+	}
+	// A name that merely starts with dots is not an escape.
+	assert extractor.resolve('notes..txt') == '/tmp/dest/notes..txt'
+	assert extractor.resolve('a/b.txt') == '/tmp/dest/a/b.txt'
+	assert extractor.resolve('..hidden') == '/tmp/dest/..hidden'
+}
+
+fn test_a_single_file_ignores_the_entry_name() {
+	// Pulling one file names the destination itself, so the archive cannot
+	// choose where it goes.
+	extractor := Extractor{
+		destination: '/tmp/out.txt'
+		into_directory: false
+	}
+	assert extractor.resolve('../../anything') == '/tmp/out.txt'
+}
+
+fn test_an_oversized_payload_is_refused_rather_than_fatal() {
+	// A negative or huge count is a panic in V, not an error, so read_exact
+	// has to refuse it before allocating.
+	mut reader := Reader{
+		conn: unsafe { nil }
+	}
+	for count in [-1, max_payload + 1] {
+		reader.read_exact(count) or { continue }
+		assert false, 'a payload of ${count} bytes should have been refused'
+	}
+}
+
+fn test_published_ports_bind_to_the_host_loopback_only() {
+	// Binding to 0.0.0.0 on the host would put the container on its network;
+	// reaching it is the tunnel's job.
+	request := CreateRequest{
+		image: 'alpine'
+		exposed: {
+			'8080/tcp': EmptyObject{}
+		}
+		host_config: HostConfig{
+			port_bindings: {
+				'8080/tcp': [PortBinding{
+					host_ip: '127.0.0.1'
+					host_port: '8080'
+				}]
+			}
+		}
+	}
+	encoded := json2.encode(request, escape_unicode: true)
+	assert encoded.contains('"ExposedPorts":{"8080/tcp":{}}')
+	assert encoded.contains('"HostIp":"127.0.0.1"')
+	assert encoded.contains('"HostPort":"8080"')
+}

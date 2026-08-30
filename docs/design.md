@@ -1,0 +1,50 @@
+# How it works
+
+drc asks the remote host which engine socket it has, then has `ssh` forward a socket of its own to it:
+
+```
+drc --HTTP--> ~/.drc/<host>.sock ==ssh -L==> the engine socket on the host
+```
+
+One SSH connection serves the whole session, which is what keeps a command at roughly 200 ms.
+
+That figure is dominated by the engine's own `exec`, which costs the same when measured directly on the host. A bare API round trip is an order of magnitude cheaper, so the transport adds only tens of milliseconds.
+
+The local end is a socket file, not a loopback port, and that is deliberate.
+
+A TCP port has no owner and no mode: every process on the machine could reach it, and the engine behind it authenticates no one — its security rests entirely on the permissions of its socket. Exposing it over TCP would hand control of the remote engine to anything running as any user.
+
+A socket file in a 0700 directory keeps the guarantee the engine assumes. Delegating to the `ssh` binary rather than reimplementing the protocol is deliberate for the same sort of reason: it brings `~/.ssh/config`, agents, jump hosts and hardware keys along for free.
+
+`enter` is the one exception that shells out to `ssh -t`, because an interactive terminal needs raw mode and window-resize handling that the ssh client already gets right.
+
+## Which engine, and which socket
+
+The protocol is the Docker Engine API — the one Docker exposes on its socket, and the one Podman reimplements — so the client is engine-neutral. It has been exercised against Podman 5.4.2 and Docker 29.7.2, unchanged.
+
+The socket is looked for in this order, least privilege first:
+
+| Socket | What reaching it grants |
+| --- | --- |
+| `$XDG_RUNTIME_DIR/podman/podman.sock` | the containers of the user who owns it |
+| `$XDG_RUNTIME_DIR/docker.sock` | the same, for rootless Docker |
+| `/var/run/docker.sock` | **root on the host** — a privileged container can mount the whole filesystem |
+
+The first that exists wins, and the engine it belongs to decides which CLI `enter` hands the terminal to. When it is the rootful one, `doctor` says so rather than letting you discover later what you forwarded.
+
+## Published ports
+
+`up --publish 8080` binds the container's port 8080 to `127.0.0.1:8080` on the remote host — never to a public interface — and adds `-L 8080:127.0.0.1:8080` to the tunnel, so the same number answers on your machine.
+
+The forwards are ssh arguments, which is why changing the set reopens the tunnel, and why the flag belongs to `up`.
+
+# State
+
+`~/.drc/` (mode 0700) holds:
+
+- `<host>.json` — the ssh process id, the engine socket path discovered on that host, the session container, and the ports it publishes.
+- `<host>.sock` — the forwarded socket, mode 0600.
+- `current-host` — the host the last `up` targeted, so `ls` works in a shell that never set `DRC_HOST`; delete it to forget.
+
+Deleting the directory costs you nothing: `up` rebuilds everything. Run `drc down` first, though, or the tunnels it recorded become unnameable — `down` sweeps the process table for them, but only while it knows which host to look for.
+

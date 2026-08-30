@@ -1,0 +1,149 @@
+# Disposable Remote Container
+
+Run a throwaway container of any Linux distribution on a remote machine, from your own, over SSH. **About a megabyte, no third-party dependencies** — against some forty for the Docker CLI it saves you from installing.
+
+Not a Docker CLI, not a Python runtime, not a container tool of any kind: an `ssh` client is the only thing it needs on your machine, and it is already there. Nothing is installed on the remote host either, and the binary links nothing but the system C library.
+
+What you get is a command channel into that container with **no shell in the way**: arguments are passed as an argument vector, stdout and stderr stay apart, exit codes come back intact. That makes it usable by scripts and AI agents, not only by humans.
+
+```console
+$ drc --host myhost up alpine
+drc-alpine (docker.io/library/alpine) ready on myhost
+
+$ drc x cat /etc/alpine-release
+3.24.1
+
+$ drc sh 'apk add --quiet curl && curl -sI example.com | head -1'
+HTTP/1.1 200 OK
+
+$ drc cp ./build.sh :/tmp/
+./build.sh -> drc-alpine:/tmp/
+
+$ drc x sh /tmp/build.sh; echo $?
+```
+
+## Why it exists
+
+`ssh host podman exec …` looks equivalent and is not. SSH flattens its arguments into a **remote shell**, which then splits on `;`, expands `$VAR` and globs. Part of your command runs on the host instead of in the container, and the exit code you read is the remote shell's:
+
+```console
+$ ssh myhost podman exec ctr sh -c 'echo OUT; echo ERR >&2; exit 42'
+ERR          # printed by the host's shell, not by the container
+$ echo $?
+42           # the host's shell exit code, not the command's
+```
+
+drc talks to the engine's HTTP API instead, where the argument vector is a list rather than a string. Nothing is ever parsed by a shell.
+
+Other tools solve parts of this — the Docker CLI over `ssh://`, `podman --remote`, Distrobox, DevPod, Incus. [docs/alternatives.md](docs/alternatives.md) compares them honestly, including where this one loses.
+
+## Install
+
+Download the binary for your platform from the [releases page](https://github.com/davlgd/drc/releases), check it against the published `.sha256`, make it executable and put it on your `PATH`.
+
+Or build it from a checkout — V 0.5.2 or later, no dependencies to fetch:
+
+```console
+$ v -prod . -o drc
+```
+
+## Requirements
+
+On **your machine**: an `ssh` client. That is the whole list.
+
+On the **remote host**: SSH access and a container engine socket. Podman and Docker both work; `doctor` finds whichever is there and tells you what is missing when it is not:
+
+```console
+$ drc doctor
+checking myhost
+
+  ok    ssh client available
+  ok    ssh reaches the host
+  ok    engine reachable through /run/user/1000/podman/podman.sock
+  ok    engine answers
+
+Podman 5.4.2, ready.
+```
+
+Host names go through your `~/.ssh/config`, so aliases, keys, jump hosts and agents all work as usual.
+
+## Using it
+
+```console
+$ drc --host myhost up debian     # once per session
+$ drc x apt-get update            # then just work
+$ drc sh 'apt-get install -y jq && jq --version'
+$ drc cp ./data.json :/tmp/
+$ drc cp :/tmp/result.json ./
+$ drc rm                          # done
+```
+
+| Command | What it does |
+| --- | --- |
+| `up <distro> [name]` | create or restart the session container |
+| `x <command>...` | run a command in it, arguments passed verbatim |
+| `sh '<line>'` | run one quoted shell line in it (pipes, redirections) |
+| `cp <src> <dst>` | copy a file or directory; `:` marks the container side |
+| `enter` | open an interactive shell |
+| `ls` | list the containers drc manages |
+| `status` | show the tunnel, the session container and its published ports |
+| `rm [name]` | remove a container (the session one by default) |
+| `down` | close the SSH tunnels to the host, keeping containers |
+| `doctor` | check the host and explain what to fix |
+| `help`, `version` | print the help text, or the version |
+
+Short distribution names are expanded for you: `alpine`, `debian`, `ubuntu`, `fedora`, `rockylinux` and any other Docker Hub official image work by name. `arch`, `leap` and `tumbleweed` are spelled out to their real image names, and a full reference such as `ghcr.io/owner/image:tag` is taken as given.
+
+`up` names the container after the image's last segment, prefixed with `drc-`. Pass `[name]` when you want several containers from the same image. Reusing a name with a different image is refused rather than silently handing you the old container.
+
+### Choosing the host
+
+In order of precedence: `--host <ssh-host>` (also `-H`, or `--host=<host>`) for one invocation, `DRC_HOST` for one shell, or the host remembered by the last `up`.
+
+The flag comes before the operands, and may sit either side of the verb. The two exceptions are `x` and `sh`: they forward every argument to the container, `--host` included, so there it has to come before the verb.
+
+## Testing a web server in the container
+
+`up --publish` exposes a container port and forwards it to the same number on your machine, so a server running in the container answers on your `localhost`:
+
+```console
+$ drc --host myhost up --publish 8080 alpine
+drc-alpine (docker.io/library/alpine) ready on myhost
+
+$ drc sh 'apk add --quiet python3 && mkdir -p /www && echo "<h1>hello</h1>" > /www/index.html'
+$ drc x sh -c 'cd /www && nohup python3 -m http.server 8080 --bind 0.0.0.0 &'
+
+$ curl http://localhost:8080/
+<h1>hello</h1>
+```
+
+The flag is repeatable — `--publish 8080 --publish 5432` — and `-p` is its short form. `status` lists what is published.
+
+The port is bound to the host's **loopback interface only**, never to a public one: the container is not exposed on the remote network, and reaching it is the tunnel's job. The forwards are arguments to `ssh`, so changing the published set reopens the tunnel, which is why `--publish` belongs on `up` and not on a later command.
+
+## Advanced
+
+- **Exit codes.** `x` and `sh` return the container command's own exit code, untouched. drc keeps `1` for its own errors and `2` for a missing command, so a script that needs to tell the two apart should not treat those two values as success.
+- **Several hosts.** State is per host, so `drc --host a up alpine` and `drc --host b up debian` coexist; each has its own tunnel and its own session container.
+- **Several containers on one host.** `up <distro> <name>` creates as many as you want; `ls` shows them and the one marked `(session)` is where commands go.
+- **Piping.** stdin is forwarded when it is redirected, so `cat script.sh | drc x sh` works, as does `drc x sh -c 'cat > /tmp/f' < local`.
+
+## Documentation
+
+- [docs/alternatives.md](docs/alternatives.md) — the other ways to reach a remote engine, and where this one loses to them
+- [docs/agents.md](docs/agents.md) — why this shape suits AI agents in particular
+- [docs/design.md](docs/design.md) — the transport, the socket, the state directory
+- [docs/limitations.md](docs/limitations.md) — what it does not do, and what is known to be imperfect
+- [docs/development.md](docs/development.md) — building, testing, CI
+
+## Troubleshooting
+
+**`ssh did not forward …`** — drc detaches ssh, so ssh cannot ask you anything. A key with a passphrase needs an agent: `ssh-add`. Check that plain `ssh <host>` connects without prompting; the error carries ssh's own diagnostics.
+
+**Commands hang, or the tunnel looks stale** — `drc down` closes every tunnel to that host, including any left behind by a deleted state file, and the next command opens a fresh one. `status` reports without opening anything, so it will not undo a `down`.
+
+**Anything else** — `drc doctor` checks the prerequisites in order and stops at the first one that fails, with the command that fixes it.
+
+## License
+
+Apache 2.0 - Copyright 2026 davlgd.

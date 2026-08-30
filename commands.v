@@ -1,0 +1,297 @@
+module main
+
+import engine
+import os
+import state
+import tunnel
+
+// container_marker is the prefix a `cp` argument uses to mean "inside the
+// container", mirroring the familiar host:path notation of scp.
+const container_marker = ':'
+
+// column_gap is the space between two columns of `ls` output.
+const column_gap = 3
+
+// up creates or restarts the session container and makes it current.
+fn up_action(mut app App, args []string) !int {
+	ports := app.published_ports
+	// The forwards are arguments to ssh, so a change in the published set
+	// means a new tunnel. Recorded before connecting, so the one opened below
+	// already carries them.
+	if ports != app.state.ports {
+		app.reopen_with_ports(ports)!
+	}
+	image := qualify_image(args[0])
+	name := if args.len > 1 { managed_name(args[1])! } else { container_name(image)! }
+
+	mut client := app.connect()!
+	// Recorded as soon as the host has proved reachable, not at the end: a
+	// failure below would otherwise leave `status` and `doctor` unable to say
+	// which host was being worked on.
+	state.set_current_host(app.host)!
+
+	// A container that already exists is reused, but only if it came from the
+	// image being asked for. Otherwise `drc up debian build` would report a
+	// Debian and hand back the Alpine created earlier under the same name.
+	existing := client.container_image(name)!
+	if existing == '' {
+		client.ensure_image(image)!
+		client.create_container(name, image, keep_alive[..], ports)!
+	} else if existing != image && existing != '${image}:latest' {
+		return error('${name} already exists, from ${existing}: remove it with `drc rm ${name}` or pick another name')
+	}
+	client.start_container(name)!
+
+	app.state.container = name
+	app.state.ports = ports
+	app.state.save()!
+
+	println('${name} (${image}) ready on ${app.host}')
+	return 0
+}
+
+// exec_action runs a command in the session container, arguments untouched.
+fn exec_action(mut app App, args []string) !int {
+	return app.exec(args)
+}
+
+// shell_action runs a shell line in the session container. It takes exactly
+// one operand: joining several would silently collapse the spacing and
+// quoting the caller's shell had already resolved.
+fn shell_action(mut app App, args []string) !int {
+	return app.exec(['sh', '-c', args[0]])
+}
+
+// exec runs a command in the session container and mirrors its exit code.
+fn (mut a App) exec(command []string) !int {
+	container := a.session_container()!
+	mut client := a.connect()!
+
+	return client.exec(container, engine.ExecOptions{
+		cmd: command
+		stdin: redirected_stdin()
+	})
+}
+
+// copy_action copies between the local machine and the session container.
+// Exactly one side must be prefixed with ":".
+fn copy_action(mut app App, args []string) !int {
+	source, destination := args[0], args[1]
+	from_container := source.starts_with(container_marker)
+	to_container := destination.starts_with(container_marker)
+	if from_container == to_container {
+		return error('exactly one path must start with ":", as in `drc cp ./run.sh :/tmp/`')
+	}
+
+	container := app.session_container()!
+	mut client := app.connect()!
+
+	if to_container {
+		remote := destination.trim_string_left(container_marker)
+		client.copy_to(container, source, remote)!
+		println('${source} -> ${container}:${remote}')
+	} else {
+		remote := source.trim_string_left(container_marker)
+		client.copy_from(container, remote, destination)!
+		println('${container}:${remote} -> ${destination}')
+	}
+	return 0
+}
+
+// enter_action opens an interactive shell in the session container.
+//
+// Unlike every other verb this one goes through ssh rather than the API: a
+// real terminal needs raw mode and window-resize handling, and the ssh client
+// already does both correctly on every platform.
+fn enter_action(mut app App, _args []string) !int {
+	container := app.session_container()!
+	if !is_safe_name(container) {
+		return error('refusing to open a shell for container name `${container}`')
+	}
+
+	// Make sure the container is running before handing over to ssh, which
+	// would otherwise report the engine's error instead of drc's.
+	mut client := app.connect()!
+	client.start_container(container)!
+
+	// Which shell to run is decided here, over the API, rather than with a
+	// `sh -c 'exec bash || exec sh'` on the far side. ssh flattens its
+	// arguments into a remote shell, so that `||` would be the host's: when
+	// the engine failed, the fallback opened a shell on the host instead of in
+	// the container. This is the very flattening the README warns about.
+	mut shell := '/bin/sh'
+	probe := client.exec(container, engine.ExecOptions{
+		cmd: ['test', '-x', '/bin/bash']
+	}) or { 1 }
+	if probe == 0 {
+		shell = '/bin/bash'
+	}
+
+	cli := engine_cli(app.state.socket)
+	return os.system('ssh -t -- ${os.quoted_path(app.host)} ${cli} exec -it ${container} ${shell}')
+}
+
+// list_action shows the containers drc manages on this host.
+fn list_action(mut app App, _args []string) !int {
+	mut client := app.connect()!
+	containers := client.list_containers(name_prefix)!
+	if containers.len == 0 {
+		println('no drc container on ${app.host}')
+		return 0
+	}
+
+	mut rows := [['NAME', 'IMAGE', 'STATUS']]
+	for container in containers {
+		marker := if container.name == app.state.container { '  (session)' } else { '' }
+		rows << [container.name, container.image, container.status + marker]
+	}
+	print_table(rows)
+	return 0
+}
+
+// status_action summarises what drc currently holds for this host.
+fn status_action(mut app App, _args []string) !int {
+	container := if app.state.container == '' { '-' } else { app.state.container }
+	println('host       ${app.host}')
+	println('state      ${state.directory() or { '?' }}')
+	println('session    ${container}')
+	if app.state.ports.len > 0 {
+		published := app.state.ports.map(it.str()).join(', ')
+		println('published  ${published} — reachable on localhost here')
+	}
+
+	// Everything above is read from disk and always available. Only the two
+	// lines below depend on a tunnel, and this command never opens one.
+	if !tunnel.alive(app.state.local_socket(), app.state.pid) {
+		println('tunnel     closed')
+		println('engine     not reached — run `drc up <distro>` or `drc doctor`')
+		return 0
+	}
+	println('tunnel     ${app.state.local_socket()} -> ${app.state.socket} (ssh pid ${app.state.pid})')
+
+	mut client := engine.new(app.state.local_socket())
+	engine_version := client.version() or {
+		println('engine     unreachable — ${err.msg()}')
+		println('           run `drc doctor` for the details')
+		return 0
+	}
+	println('engine     ${engine_name(app.state.socket)} ${engine_version}')
+	return 0
+}
+
+// remove_action deletes a container, defaulting to the session one.
+fn remove_action(mut app App, args []string) !int {
+	// Only drc's own containers may be removed. Without this, a mistyped
+	// name would force-delete something the user runs for other reasons.
+	name := if args.len > 0 { managed_name(args[0])! } else { app.session_container()! }
+
+	mut client := app.connect()!
+	client.remove_container(name)!
+
+	if app.state.container == name {
+		app.state.container = ''
+		app.state.save()!
+	}
+	println('${name} removed')
+	return 0
+}
+
+// down_action closes every SSH tunnel to the host, including any left
+// behind by a lost state file, and leaves containers untouched.
+fn down_action(mut app App, _args []string) !int {
+	closed := tunnel.close_all(app.host, app.state.local_socket(), app.state.pid)
+
+	app.state.pid = 0
+	app.state.save()!
+
+	match closed {
+		0 { println('no tunnel to ${app.host} was open') }
+		1 { println('tunnel to ${app.host} closed') }
+		else { println('${closed} tunnels to ${app.host} closed') }
+	}
+	return 0
+}
+
+// doctor_action checks the prerequisites in order and says how to fix the
+// first one that fails. Each check depends on the previous one, so it stops
+// rather than cascading errors the user cannot act on yet.
+fn doctor_action(mut app App, _args []string) !int {
+	println('checking ${app.host}\n')
+
+	os.find_abs_path_of_executable('ssh') or {
+		return report_failure('ssh client available', 'not found in PATH', 'install OpenSSH, or add ssh to PATH')
+	}
+	report_success('ssh client available')
+
+	engine_socket := tunnel.discover_socket(app.host) or {
+		return report_failure('ssh reaches the host', err.msg(), 'check `ssh ${app.host}` and your ~/.ssh/config')
+	}
+	report_success('ssh reaches the host')
+
+	mut client := app.connect() or {
+		return report_failure('engine reachable through ${engine_socket}', err.msg(), 'check that `ssh ${app.host}` can forward a socket, and that on ${app.host} the engine socket is enabled: systemctl --user enable --now podman.socket, or start Docker')
+	}
+	report_success('engine reachable through ${engine_socket}')
+
+	engine_version := client.version() or {
+		return report_failure('engine answers', err.msg(), 'check the container engine service on ${app.host}')
+	}
+	report_success('engine answers')
+
+	// Reaching a rootful Docker socket is as good as being root on the host:
+	// a privileged container can mount the whole filesystem. Whoever runs
+	// this should know which of the two they just forwarded.
+	if grants_host_root(engine_socket) {
+		println('\n${engine_name(engine_socket)} ${engine_version}, ready.')
+		println('\nnote: ${engine_socket} grants root on ${app.host} — anything able to')
+		println('      reach ~/.drc can start a privileged container there.')
+		return 0
+	}
+	println('\n${engine_name(engine_socket)} ${engine_version}, ready.')
+	return 0
+}
+
+fn report_success(label string) {
+	println('  ok    ${label}')
+}
+
+fn report_failure(label string, failure string, remedy string) int {
+	println('  FAIL  ${label}\n        ${failure}\n        ${remedy}')
+	return 1
+}
+
+// redirected_stdin returns standard input when it has been redirected, and
+// nothing when it is a terminal. Attaching a terminal to a non-interactive
+// command would make it wait for input that is never coming.
+fn redirected_stdin() ?&os.File {
+	if os.is_atty(0) > 0 {
+		return none
+	}
+	// Returned by reference: the forwarding runs on its own thread, and V
+	// refuses a mutable non-reference argument there.
+	mut input := os.stdin()
+	return &input
+}
+
+// print_table aligns rows on their widest cell.
+fn print_table(rows [][]string) {
+	mut widths := []int{len: rows[0].len}
+	for row in rows {
+		for index, cell in row {
+			if cell.len > widths[index] {
+				widths[index] = cell.len
+			}
+		}
+	}
+
+	for row in rows {
+		mut line := ''
+		for index, cell in row {
+			line += cell
+			if index < row.len - 1 {
+				line += ' '.repeat(widths[index] + column_gap - cell.len)
+			}
+		}
+		println(line.trim_right(' '))
+	}
+}
