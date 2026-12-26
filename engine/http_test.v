@@ -1,6 +1,7 @@
 module engine
 
 import io
+import net
 import net.unix
 import os
 
@@ -47,6 +48,38 @@ fn test_a_closed_connection_does_not_complete_a_truncated_answer() {
 		return
 	}
 	assert false, 'a truncated answer was accepted'
+}
+
+fn test_a_failed_read_does_not_end_an_answer_without_a_length() {
+	path := os.join_path(os.temp_dir(), 'drc${os.getpid()}.sock')
+	mut listener := unix.listen_stream(path)!
+	defer {
+		listener.close() or {}
+		os.rm(path) or {}
+	}
+	mut conn := new(path).dial()!
+	mut reader := new_reader(mut conn)
+	// Reading a closed descriptor fails, which is not the peer closing.
+	conn.close()!
+	reader.read_to_end() or { return }
+	assert false, 'a failed read was taken for the end of the answer'
+}
+
+// Both V versions keep the limits set here, but only the latest applies them
+// to reads, so the setting is checked rather than its effect.
+fn test_a_silent_engine_is_waited_for() {
+	path := os.join_path(os.temp_dir(), 'drc${os.getpid()}.sock')
+	mut listener := unix.listen_stream(path)!
+	defer {
+		listener.close() or {}
+		os.rm(path) or {}
+	}
+	mut conn := new(path).dial()!
+	defer {
+		conn.close() or {}
+	}
+	assert conn.read_timeout() == net.infinite_timeout
+	assert conn.write_timeout() == net.infinite_timeout
 }
 
 fn test_only_a_clean_close_is_an_end_of_stream() {

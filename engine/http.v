@@ -10,18 +10,13 @@
 module engine
 
 import io
+import net
 import net.unix
 import strconv
-import time
 
 // api_version is the oldest API revision exposing everything drc uses.
 // Asking for it explicitly keeps the client working against newer engines.
 const api_version = 'v1.41'
-
-// io_timeout bounds how long the engine may stay silent. Reads honour it only
-// when drc is built with a V newer than the 0.5.3 release: with that release,
-// a wedged engine hangs drc, and `drc down` is the way out.
-const io_timeout = 60 * time.second
 
 // buffer_size is the socket read granularity.
 const buffer_size = 32 * 1024
@@ -164,8 +159,11 @@ fn (c &Client) dial() !&unix.StreamConn {
 	mut conn := unix.connect_stream(c.socket) or {
 		return error('contacting the engine on ${c.socket}: ${err.msg()}')
 	}
-	conn.set_read_timeout(io_timeout)
-	conn.set_write_timeout(io_timeout)
+	// Silence is not a failure: a command may say nothing for hours, and a
+	// slow pull, copy or removal may still complete. V would otherwise apply a
+	// default limit, which its 0.5.3 release ignored.
+	conn.set_read_timeout(net.infinite_timeout)
+	conn.set_write_timeout(net.infinite_timeout)
 	return conn
 }
 
