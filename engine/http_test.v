@@ -93,6 +93,33 @@ fn test_a_failed_read_does_not_end_an_answer_without_a_length() {
 	assert false, 'a failed read was taken for the end of the answer'
 }
 
+fn test_a_reset_does_not_end_an_answer_without_a_length() {
+	path := os.join_path(os.temp_dir(), 'drc${os.getpid()}.sock')
+	mut listener := unix.listen_stream(path)!
+	defer {
+		listener.close() or {}
+		os.rm(path) or {}
+	}
+	mut conn := new(path).dial()!
+	defer {
+		conn.close() or {}
+	}
+	mut peer := listener.accept()!
+	conn.write_string('unread')!
+	peer.write_string('part of an answer')!
+	peer.close()!
+	mut reader := new_reader(mut conn)
+	mut failure := ''
+	mut body := &Body{}
+	reader.read_body(map[string]string{}, mut body) or { failure = err.msg() }
+	// macOS does not tell the client that something was left unread.
+	$if linux {
+		assert failure.starts_with('reading from the engine: '), failure
+	} $else {
+		assert failure == ''
+	}
+}
+
 fn test_a_silent_engine_is_waited_for() {
 	path := os.join_path(os.temp_dir(), 'drc${os.getpid()}.sock')
 	mut listener := unix.listen_stream(path)!
@@ -114,6 +141,9 @@ fn test_a_silent_engine_is_waited_for() {
 		peer.write_string('late') or {}
 		peer.close() or {}
 	}(mut peer)
+	// A read would wait too, and hide a wait that ends too early.
+	wait_for_data(conn.sock.handle)
+	assert has_data(conn.sock.handle, 0)
 	mut reader := new_reader(mut conn)
 	answer := reader.read_exact(4)!
 	speaker.wait()

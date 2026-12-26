@@ -107,19 +107,21 @@ fn (mut r Reader) fill() !bool {
 	return true
 }
 
-// wait_for_data blocks until a socket has something to read, be it the end of
-// the stream or an error.
+// wait_for_data blocks until a socket has something to read.
 fn wait_for_data(handle int) {
+	for !has_data(handle, longest_sleep) {
+	}
+}
+
+// has_data tells whether a socket has something to read, be it the end of the
+// stream or an error, and waits for it at most `timeout` milliseconds.
+fn has_data(handle int, timeout int) bool {
 	mut watched := C.pollfd{
 		fd:     i32(handle)
 		events: i16(C.POLLIN)
 	}
-	for {
-		ready := C.poll(&watched, 1, longest_sleep)
-		if ready > 0 || (ready < 0 && C.errno != C.EINTR) {
-			return
-		}
-	}
+	ready := C.poll(&watched, 1, timeout)
+	return ready > 0 || (ready < 0 && C.errno != C.EINTR)
 }
 
 // read_line returns the next line without its trailing CRLF.

@@ -58,6 +58,16 @@ fn run_attached(stdin int, closes bool, behave Behaviour) !string {
 	return outcome
 }
 
+// read_some reads what the client sends, and gives up when nothing comes.
+fn read_some(mut conn unix.StreamConn, mut buffer []u8) !int {
+	for _ in 0 .. 5 {
+		if has_data(conn.sock.handle, 1000) {
+			return conn.read(mut buffer)
+		}
+	}
+	return error('nothing to read')
+}
+
 fn end_output(mut conn unix.StreamConn) {
 	net.shutdown(conn.sock.handle, how: .write)
 }
@@ -102,8 +112,7 @@ fn test_input_arrives_as_it_is_written() {
 	received := chan string{cap: 1}
 	assert run_attached(input.read_fd, false, fn [received] (mut conn unix.StreamConn) {
 		mut buffer := []u8{len: 64}
-		wait_for_data(conn.sock.handle)
-		count := conn.read(mut buffer) or { 0 }
+		count := read_some(mut conn, mut buffer) or { 0 }
 		received <- buffer[..count].bytestr()
 		end_output(mut conn)
 	})! == ''
@@ -123,8 +132,7 @@ fn test_the_whole_input_arrives_and_then_ends() {
 		mut total := 0
 		mut buffer := []u8{len: buffer_size}
 		for {
-			wait_for_data(conn.sock.handle)
-			total += conn.read(mut buffer) or {
+			total += read_some(mut conn, mut buffer) or {
 				received <- if is_end_of_stream(err) { total } else { -1 }
 				break
 			}
@@ -139,14 +147,38 @@ fn test_the_whole_input_arrives_and_then_ends() {
 	assert outcome == 'unknown stream 9'
 }
 
+fn test_a_directory_as_input_stops_before_the_command() {
+	directory := os.open(os.temp_dir())!
+	mut failure := ''
+	// Nothing listens there, so any request would give another error.
+	new('/nonexistent').exec('container', stdin: directory.fd) or { failure = err.msg() }
+	assert failure == 'reading standard input: Is a directory'
+}
+
+fn test_looking_at_the_input_takes_nothing_from_it() {
+	mut input := os.pipe()!
+	defer {
+		input.close()
+	}
+	input.write_string('line')!
+	mut failure := ''
+	new('/nonexistent').exec('container', stdin: input.read_fd) or { failure = err.msg() }
+	assert failure.starts_with('preparing command in container: '), failure
+	left, _ := os.fd_read(input.read_fd, 64)
+	assert left == 'line'
+}
+
 fn test_an_input_that_cannot_be_read_is_not_a_complete_one() {
 	directory := os.open(os.temp_dir())!
 	outcome := run_attached(directory.fd, false, fn (mut conn unix.StreamConn) {
-		// The command reads its input to the end, as `cat` does.
+		// The command reads its input to the end, as `cat` does, and goes on
+		// running without one.
 		mut buffer := []u8{len: 64}
-		wait_for_data(conn.sock.handle)
-		conn.read(mut buffer) or {}
-		end_output(mut conn)
+		mut ended := false
+		read_some(mut conn, mut buffer) or { ended = is_end_of_stream(err) }
+		if ended {
+			end_output(mut conn)
+		}
 	})!
 	assert outcome == 'reading standard input: Is a directory'
 }
@@ -166,8 +198,7 @@ fn test_an_input_without_data_yet_is_waited_for() {
 		time.sleep(50 * time.millisecond)
 		late.write_string('late') or {}
 		mut buffer := []u8{len: 64}
-		wait_for_data(conn.sock.handle)
-		count := conn.read(mut buffer) or { 0 }
+		count := read_some(mut conn, mut buffer) or { 0 }
 		received <- buffer[..count].bytestr()
 		end_output(mut conn)
 	})! == ''
