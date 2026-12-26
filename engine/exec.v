@@ -50,9 +50,21 @@ pub struct ExecInspect {
 // exit code is reported as a value, not an error: only the plumbing failing
 // counts as one.
 pub fn (c &Client) exec(container string, options ExecOptions) !int {
+	// Found out before the command runs. Afterwards, whether the command or the
+	// failed read ends first would decide what is reported.
+	if stdin := options.stdin {
+		if is_directory(stdin) {
+			return error('reading standard input: ${os.posix_get_error_msg(C.EISDIR)}')
+		}
+	}
 	id := c.create_exec(container, options)!
 	c.stream_exec(id, options)!
 	return c.exec_exit_code(id)!
+}
+
+fn is_directory(descriptor int) bool {
+	mut info := C.stat{}
+	return C.fstat(descriptor, &info) == 0 && u32(info.st_mode) & u32(C.S_IFMT) == u32(C.S_IFDIR)
 }
 
 fn (c &Client) create_exec(container string, options ExecOptions) !string {
