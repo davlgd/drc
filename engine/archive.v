@@ -48,7 +48,7 @@ pub fn (c &Client) copy_from(container string, remote_path string, local_path st
 	// receives a copy, and every write the extractor records — the current
 	// target, the first failure — would be lost.
 	mut extractor := &Extractor{
-		destination: local_path
+		destination:    local_path
 		into_directory: os.is_dir(local_path) || holds_several_entries(response.body)
 	}
 	mut untar := tar.new_untar(extractor)

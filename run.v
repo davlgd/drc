@@ -6,7 +6,7 @@ import state
 
 // Action is the body of a command, once the host is resolved and its state
 // loaded. Returning the exit code keeps `x` able to mirror the container's.
-type Action = fn(mut app App, args []string) !int
+type Action = fn (mut app App, args []string) !int
 
 // unbounded marks a command that takes any number of operands.
 const unbounded = -1
@@ -75,17 +75,14 @@ fn resolve_host(flag_value string) string {
 // since `execute_help` looks the `help` command up by name.
 fn help_command() Command {
 	return Command{
-		name: 'help'
-		usage: '[command]'
+		name:        'help'
+		usage:       '[command]'
 		description: 'print this text, or the help of one command'
-		execute: print_help
+		execute:     print_help
 	}
 }
 
 // print_help renders the root help, or the help of the one command named.
-//
-// It is a named function rather than a closure because `v fmt` collapses a
-// closure body onto a single line here, which the CI would then freeze.
 fn print_help(cmd Command) ! {
 	root := if cmd.parent != unsafe { nil } { cmd.parent } else { &cmd }
 
@@ -133,12 +130,6 @@ fn check_host_argument(arguments []string) ! {
 			return error('${argument} needs an ssh host name, not `${value}`')
 		}
 	}
-}
-
-// up_execute is a named function rather than a closure because `v fmt`
-// collapses a closure body onto one line inside a struct literal.
-fn up_execute(cmd Command) ! {
-	dispatch(cmd, 1, 2, up_action)
 }
 
 @[noreturn]

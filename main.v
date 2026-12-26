@@ -23,16 +23,16 @@ fn main() {
 // tests can inspect it without running anything.
 fn drc_command() Command {
 	mut drc := Command{
-		name: 'drc'
-		version: version
-		description: 'Run a throwaway container of any Linux distribution on a remote host, over SSH.
+		name:          'drc'
+		version:       version
+		description:   'Run a throwaway container of any Linux distribution on a remote host, over SSH.
 
 Arguments reach the container as an argument vector, so no shell ever parses
 them: stdout and stderr stay apart, and exit codes come back intact.'
 		// POSIX spelling, so long flags take two dashes as everyone expects.
-		posix_mode: true
+		posix_mode:    true
 		sort_commands: false
-		examples: [
+		examples:      [
 			'drc --host myhost up alpine',
 			'drc x cat /etc/os-release',
 			'drc sh "apk add --quiet curl && curl -sI example.com | head -1"',
@@ -40,7 +40,7 @@ them: stdout and stderr stay apart, and exit codes come back intact.'
 			'drc cp :/tmp/report.txt ./',
 			'echo "print(1)" | drc x sh -c "cat > /tmp/one.py"',
 		]
-		learn_more: 'Choosing the host, in order of precedence:
+		learn_more:    'Choosing the host, in order of precedence:
   --host <ssh-host>        for this invocation (also -H, --host=<host>)
   DRC_HOST       for this shell
   last `drc up`  remembered in ~/.drc/current-host
@@ -61,91 +61,102 @@ what to fix.'
 	}
 
 	drc.add_flag(Flag{
-		flag: .string
-		name: 'host'
-		abbrev: 'H'
-		global: true
+		flag:        .string
+		name:        'host'
+		abbrev:      'H'
+		global:      true
 		description: 'SSH host running the container engine'
 	})
 
 	// `up` is built separately because it is the only command with a flag of
 	// its own, and a flag has to be added to a command, not to a literal.
 	mut up := Command{
-		name: 'up'
-		usage: '<distro> [name]'
+		name:        'up'
+		usage:       '<distro> [name]'
 		description: '<distro> [name] — create or restart the container'
-		execute: up_execute
+		execute:     fn (cmd Command) ! {
+			dispatch(cmd, 1, 2, up_action)
+		}
 	}
 	up.add_flag(Flag{
-		flag: .int_array
-		name: 'publish'
-		abbrev: 'p'
+		flag:        .int_array
+		name:        'publish'
+		abbrev:      'p'
 		description: 'Publish a container port, forwarded here (repeatable)'
 	})
 
 	drc.add_commands([
 		up,
 		Command{
-			name: 'x'
-			alias: 'exec'
-			usage: '<command> [arguments...]'
-			description: '<command>... — run it in the container, verbatim'
+			name:          'x'
+			alias:         'exec'
+			usage:         '<command> [arguments...]'
+			description:   '<command>... — run it in the container, verbatim'
 			// Everything after `x` belongs to the container, flags included.
 			disable_flags: true
-			execute: fn (cmd Command) ! {
-				dispatch(cmd, 1, unbounded, exec_action)}
+			execute:       fn (cmd Command) ! {
+				dispatch(cmd, 1, unbounded, exec_action)
+			}
 		},
 		Command{
-			name: 'sh'
-			usage: "'<shell line>'"
-			description: "'<line>' — run one quoted shell line in it"
+			name:          'sh'
+			usage:         "'<shell line>'"
+			description:   "'<line>' — run one quoted shell line in it"
 			disable_flags: true
-			execute: fn (cmd Command) ! {
-				dispatch(cmd, 1, 1, shell_action)}
+			execute:       fn (cmd Command) ! {
+				dispatch(cmd, 1, 1, shell_action)
+			}
 		},
 		Command{
-			name: 'cp'
-			usage: '<source> <destination>'
+			name:        'cp'
+			usage:       '<source> <destination>'
 			description: '<src> <dst> — copy; ":" marks the container side'
-			execute: fn (cmd Command) ! {
-				dispatch(cmd, 2, 2, copy_action)}
+			execute:     fn (cmd Command) ! {
+				dispatch(cmd, 2, 2, copy_action)
+			}
 		},
 		Command{
-			name: 'enter'
+			name:        'enter'
 			description: 'open an interactive shell in it'
-			execute: fn (cmd Command) ! {
-				dispatch(cmd, 0, 0, enter_action)}
+			execute:     fn (cmd Command) ! {
+				dispatch(cmd, 0, 0, enter_action)
+			}
 		},
 		Command{
-			name: 'ls'
+			name:        'ls'
 			description: 'list the containers drc manages'
-			execute: fn (cmd Command) ! {
-				dispatch(cmd, 0, 0, list_action)}
+			execute:     fn (cmd Command) ! {
+				dispatch(cmd, 0, 0, list_action)
+			}
 		},
 		Command{
-			name: 'status'
+			name:        'status'
 			description: 'show the tunnel and the session container'
-			execute: fn (cmd Command) ! {
-				dispatch(cmd, 0, 0, status_action)}
+			execute:     fn (cmd Command) ! {
+				dispatch(cmd, 0, 0, status_action)
+			}
 		},
 		Command{
-			name: 'rm'
-			usage: '[name]'
+			name:        'rm'
+			usage:       '[name]'
 			description: '[name] — remove a container (the session one)'
-			execute: fn (cmd Command) ! {
-				dispatch(cmd, 0, 1, remove_action)}
+			execute:     fn (cmd Command) ! {
+				dispatch(cmd, 0, 1, remove_action)
+			}
 		},
 		Command{
-			name: 'down'
+			name:        'down'
 			description: 'close the SSH tunnels to the host, keeping containers'
-			execute: fn (cmd Command) ! {
-				dispatch(cmd, 0, 0, down_action)}
+			execute:     fn (cmd Command) ! {
+				dispatch(cmd, 0, 0, down_action)
+			}
 		},
 		Command{
-			name: 'doctor'
+			name:        'doctor'
 			description: 'check the host and explain what to fix'
-			execute: fn (cmd Command) ! {
-				dispatch(cmd, 0, 0, doctor_action)}
+			execute:     fn (cmd Command) ! {
+				dispatch(cmd, 0, 0, doctor_action)
+			}
 		},
 		help_command(),
 	])

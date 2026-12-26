@@ -1,0 +1,90 @@
+module engine
+
+import io
+import net
+import net.unix
+import os
+
+// answer_once accepts one connection, sends a canned answer and closes.
+fn answer_once(mut listener unix.StreamListener, answer string) {
+	mut conn := listener.accept() or { return }
+	mut buffer := []u8{len: buffer_size}
+	conn.read(mut buffer) or {}
+	conn.write_string(answer) or {}
+	conn.close() or {}
+}
+
+fn request_answered_with(answer string) !Response {
+	path := os.join_path(os.temp_dir(), 'drc${os.getpid()}.sock')
+	mut listener := unix.listen_stream(path)!
+	defer {
+		listener.close() or {}
+		os.rm(path) or {}
+	}
+	server := spawn answer_once(mut listener, answer)
+	client := new(path)
+	response := client.do(path: '/_ping') or {
+		server.wait()
+		return err
+	}
+	server.wait()
+	return response
+}
+
+// The engine answers `start` and `rm` with a 204 that announces no length, so
+// the body ends when the connection closes.
+fn test_a_closed_connection_ends_an_answer_without_a_length() {
+	empty := request_answered_with('HTTP/1.1 204 No Content\r\n\r\n')!
+	assert empty.status == 204
+	assert empty.body.len == 0
+
+	text := request_answered_with('HTTP/1.1 200 OK\r\n\r\nOK')!
+	assert text.body.bytestr() == 'OK'
+}
+
+fn test_a_closed_connection_does_not_complete_a_truncated_answer() {
+	request_answered_with('HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nOK') or {
+		assert err.msg() == 'the engine sent 2 of 10 expected bytes'
+		return
+	}
+	assert false, 'a truncated answer was accepted'
+}
+
+fn test_a_failed_read_does_not_end_an_answer_without_a_length() {
+	path := os.join_path(os.temp_dir(), 'drc${os.getpid()}.sock')
+	mut listener := unix.listen_stream(path)!
+	defer {
+		listener.close() or {}
+		os.rm(path) or {}
+	}
+	mut conn := new(path).dial()!
+	mut reader := new_reader(mut conn)
+	// Reading a closed descriptor fails, which is not the peer closing.
+	conn.close()!
+	reader.read_to_end() or { return }
+	assert false, 'a failed read was taken for the end of the answer'
+}
+
+// Both V versions keep the limits set here, but only the latest applies them
+// to reads, so the setting is checked rather than its effect.
+fn test_a_silent_engine_is_waited_for() {
+	path := os.join_path(os.temp_dir(), 'drc${os.getpid()}.sock')
+	mut listener := unix.listen_stream(path)!
+	defer {
+		listener.close() or {}
+		os.rm(path) or {}
+	}
+	mut conn := new(path).dial()!
+	defer {
+		conn.close() or {}
+	}
+	assert conn.read_timeout() == net.infinite_timeout
+	assert conn.write_timeout() == net.infinite_timeout
+}
+
+fn test_only_a_clean_close_is_an_end_of_stream() {
+	assert is_end_of_stream(io.Eof{})
+	assert is_end_of_stream(error('none'))
+	assert !is_end_of_stream(error('connection reset'))
+	assert !is_end_of_stream(error(''))
+}
