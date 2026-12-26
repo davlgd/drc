@@ -64,12 +64,15 @@ fn shell_action(mut app App, args []string) !int {
 
 // exec runs a command in the session container and mirrors its exit code.
 fn (mut a App) exec(command []string) !int {
+	// Looked at first: opening the tunnel would reuse the descriptor of a
+	// standard input that is closed.
+	stdin := redirected_stdin()
 	container := a.session_container()!
 	mut client := a.connect()!
 
 	return client.exec(container, engine.ExecOptions{
 		cmd:   command
-		stdin: redirected_stdin()
+		stdin: stdin
 	})
 }
 
@@ -264,17 +267,19 @@ fn report_failure(label string, failure string, remedy string) int {
 	return 1
 }
 
-// redirected_stdin returns standard input when it has been redirected, and
-// nothing when it is a terminal. Attaching a terminal to a non-interactive
-// command would make it wait for input that is never coming.
-fn redirected_stdin() ?&os.File {
-	if os.is_atty(0) > 0 {
+// redirected_stdin returns the descriptor of standard input when it has been
+// redirected, and nothing when it is a terminal. Attaching a terminal to a
+// non-interactive command would make it wait for input that is never coming.
+//
+// Nothing either when it cannot be read: `nohup` opens it for writing only,
+// and one that is closed leaves its descriptor to the connection to the
+// engine, so forwarding would read the output of the command.
+fn redirected_stdin() ?int {
+	flags := C.fcntl(0, C.F_GETFL)
+	if os.is_atty(0) > 0 || flags == -1 || flags & C.O_ACCMODE == C.O_WRONLY {
 		return none
 	}
-	// Returned by reference: the forwarding runs on its own thread, and V
-	// refuses a mutable non-reference argument there.
-	mut input := os.stdin()
-	return &input
+	return 0
 }
 
 // print_table aligns rows on their widest cell.

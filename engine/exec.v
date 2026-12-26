@@ -4,6 +4,7 @@ import json2
 import net
 import net.unix
 import os
+import time
 
 // Frames of the multiplexed stream the engine returns when no TTY is
 // attached: one byte naming the stream, three reserved bytes, then a
@@ -24,8 +25,8 @@ const max_frame_size = 16 * 1024 * 1024
 pub struct ExecOptions {
 pub:
 	cmd []string
-	// stdin is forwarded to the command when present.
-	stdin ?&os.File
+	// stdin is the descriptor forwarded to the command when present.
+	stdin ?int
 }
 
 pub struct ExecRequest {
@@ -49,9 +50,21 @@ pub struct ExecInspect {
 // exit code is reported as a value, not an error: only the plumbing failing
 // counts as one.
 pub fn (c &Client) exec(container string, options ExecOptions) !int {
+	// Found out before the command runs. Afterwards, whether the command or the
+	// failed read ends first would decide what is reported.
+	if stdin := options.stdin {
+		if is_directory(stdin) {
+			return error('reading standard input: ${os.posix_get_error_msg(C.EISDIR)}')
+		}
+	}
 	id := c.create_exec(container, options)!
 	c.stream_exec(id, options)!
 	return c.exec_exit_code(id)!
+}
+
+fn is_directory(descriptor int) bool {
+	mut info := C.stat{}
+	return C.fstat(descriptor, &info) == 0 && u32(info.st_mode) & u32(C.S_IFMT) == u32(C.S_IFDIR)
 }
 
 fn (c &Client) create_exec(container string, options ExecOptions) !string {
@@ -103,36 +116,62 @@ fn (c &Client) stream_exec(id string, options ExecOptions) ! {
 	// being written. Writing everything first deadlocks as soon as a command
 	// echoes more than the socket buffers hold.
 	//
-	// The thread is joined before this function returns, because the `defer`
-	// above closes the connection and the next request would reopen a socket
-	// on the same descriptor number: a surviving thread would then write into
-	// somebody else's connection.
-	mut pumps := []thread{}
-	if mut stdin := options.stdin {
-		pumps << spawn forward_stdin(mut conn, stdin)
+	// The thread is not waited for. The input may stay open long after the
+	// command has finished, and nothing interrupts a read in progress. So it
+	// gets a descriptor of its own: the one closed above goes to the next
+	// request, and the thread must not write into somebody else's connection.
+	failure := chan string{cap: 1}
+	if stdin := options.stdin {
+		mut input := *conn
+		input.sock.handle = os.fd_dup(conn.sock.handle)
+		if input.sock.handle == -1 {
+			return error('preparing the input: ${os.posix_get_error_msg(C.errno)}')
+		}
+		spawn forward_stdin(input, stdin, failure)
 	}
 	demultiplex(mut reader)!
-	for pump in pumps {
-		pump.wait()
+
+	// The command took what it received for the whole input.
+	select {
+		message := <-failure {
+			return error('reading standard input: ${message}')
+		}
+		else {
+		}
 	}
 }
 
 // forward_stdin sends the caller's input, then half-closes the connection so
 // the command sees end of file.
 //
-// Errors are silent on purpose: a command that exits without reading its
-// input is perfectly normal.
-fn forward_stdin(mut conn unix.StreamConn, stdin &os.File) {
-	mut input := unsafe { stdin }
-	mut buffer := []u8{len: buffer_size}
+// The descriptor is read directly: a buffered read would hold a line back
+// until the buffer is full.
+//
+// Write errors are silent on purpose: a command that exits without reading its
+// input is perfectly normal. A read error goes to `failure` before the command
+// sees the end of its input, or a truncated one would pass for complete.
+fn forward_stdin(input unix.StreamConn, stdin int, failure chan string) {
+	mut conn := input
 	for {
-		count := input.read(mut buffer) or { break }
-		if count <= 0 {
+		data, count := os.fd_read(stdin, buffer_size)
+		if count < 0 {
+			code := C.errno
+			// Another process sharing the input may have made it non-blocking.
+			if code == C.EAGAIN {
+				time.sleep(10 * time.millisecond)
+				continue
+			}
+			failure <- os.posix_get_error_msg(code)
 			break
 		}
-		conn.write(buffer[..count]) or { break }
+		if count == 0 {
+			break
+		}
+		conn.write_string(data) or { break }
 	}
 	net.shutdown(conn.sock.handle, how: .write)
+	// Not `conn.close()`, which would end the output too.
+	os.fd_close(conn.sock.handle)
 }
 
 // demultiplex splits the framed stream back into stdout and stderr.

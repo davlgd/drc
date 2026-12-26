@@ -92,8 +92,32 @@ fn test_a_failed_read_does_not_end_an_answer_without_a_length() {
 	assert false, 'a failed read was taken for the end of the answer'
 }
 
-// Both V versions keep the limits set here, but only the latest applies them
-// to reads, so the setting is checked rather than its effect.
+fn test_a_reset_does_not_end_an_answer_without_a_length() {
+	path := os.join_path(os.temp_dir(), 'drc${os.getpid()}.sock')
+	mut listener := unix.listen_stream(path)!
+	defer {
+		listener.close() or {}
+		os.rm(path) or {}
+	}
+	mut conn := new(path).dial()!
+	defer {
+		conn.close() or {}
+	}
+	mut peer := listener.accept()!
+	conn.write_string('unread')!
+	peer.write_string('part of an answer')!
+	peer.close()!
+	mut reader := new_reader(mut conn)
+	mut failure := ''
+	reader.read_body(map[string]string{}) or { failure = err.msg() }
+	// macOS does not tell the client that something was left unread.
+	$if linux {
+		assert failure.starts_with('reading from the engine: '), failure
+	} $else {
+		assert failure == ''
+	}
+}
+
 fn test_a_silent_engine_is_waited_for() {
 	path := os.join_path(os.temp_dir(), 'drc${os.getpid()}.sock')
 	mut listener := unix.listen_stream(path)!
@@ -105,8 +129,23 @@ fn test_a_silent_engine_is_waited_for() {
 	defer {
 		conn.close() or {}
 	}
+	// Only the latest V applies these to reads.
 	assert conn.read_timeout() == net.infinite_timeout
 	assert conn.write_timeout() == net.infinite_timeout
+
+	mut peer := listener.accept()!
+	speaker := spawn fn (mut peer unix.StreamConn) {
+		time.sleep((longest_sleep + 200) * time.millisecond)
+		peer.write_string('late') or {}
+		peer.close() or {}
+	}(mut peer)
+	// A read would wait too, and hide a wait that ends too early.
+	wait_for_data(conn.sock.handle)
+	assert has_data(conn.sock.handle, 0)
+	mut reader := new_reader(mut conn)
+	answer := reader.read_exact(4)!
+	speaker.wait()
+	assert answer.bytestr() == 'late'
 }
 
 fn test_only_a_clean_close_is_an_end_of_stream() {
@@ -114,4 +153,18 @@ fn test_only_a_clean_close_is_an_end_of_stream() {
 	assert is_end_of_stream(error('none'))
 	assert !is_end_of_stream(error('connection reset'))
 	assert !is_end_of_stream(error(''))
+}
+
+fn test_a_failed_read_between_two_frames_is_not_the_end_of_the_output() {
+	path := os.join_path(os.temp_dir(), 'drc${os.getpid()}.sock')
+	mut listener := unix.listen_stream(path)!
+	defer {
+		listener.close() or {}
+		os.rm(path) or {}
+	}
+	mut conn := new(path).dial()!
+	mut reader := new_reader(mut conn)
+	conn.close()!
+	reader.at_frame_boundary() or { return }
+	assert false, 'a failed read was taken for the end of the output'
 }

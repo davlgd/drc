@@ -14,6 +14,17 @@ import net
 import net.unix
 import strconv
 
+#include <poll.h>
+
+struct C.pollfd {
+mut:
+	fd      i32
+	events  i16
+	revents i16
+}
+
+fn C.poll(fds &C.pollfd, count uint, timeout i32) i32
+
 // api_version is the oldest API revision exposing everything drc uses.
 // Asking for it explicitly keeps the client working against newer engines.
 const api_version = 'v1.41'
@@ -26,6 +37,13 @@ const buffer_size = 32 * 1024
 // make the client reserve arbitrary memory — or, in V, panic outright on a
 // negative capacity.
 const max_payload = 64 * 1024 * 1024
+
+// longest_sleep bounds a single wait for the engine, in milliseconds, not the
+// time it may stay silent: another wait follows.
+//
+// macOS sometimes leaves a blocked read asleep when the other side half-closes
+// the socket, as ssh does at the end of the output. The next wait sees it.
+const longest_sleep = 1000
 
 // Response is a complete HTTP answer, body included.
 pub struct Response {
@@ -68,12 +86,13 @@ fn (mut r Reader) fill() !bool {
 		return false
 	}
 
+	wait_for_data(r.conn.sock.handle)
 	count := r.conn.read(mut r.buffer) or {
 		r.drained = true
 		// Treating a real failure as an end of stream would present a
 		// truncated answer as a complete one.
 		if !is_end_of_stream(err) {
-			return error('reading from the engine: ${err.msg()}')
+			return error_with_code('reading from the engine: ${err.msg()}', err.code())
 		}
 		return false
 	}
@@ -85,6 +104,23 @@ fn (mut r Reader) fill() !bool {
 	r.start = 0
 	r.end = count
 	return true
+}
+
+// wait_for_data blocks until a socket has something to read.
+fn wait_for_data(handle int) {
+	for !has_data(handle, longest_sleep) {
+	}
+}
+
+// has_data tells whether a socket has something to read, be it the end of the
+// stream or an error, and waits for it at most `timeout` milliseconds.
+fn has_data(handle int, timeout int) bool {
+	mut watched := C.pollfd{
+		fd:     i32(handle)
+		events: i16(C.POLLIN)
+	}
+	ready := C.poll(&watched, 1, timeout)
+	return ready > 0 || (ready < 0 && C.errno != C.EINTR)
 }
 
 // read_line returns the next line without its trailing CRLF.
@@ -126,8 +162,17 @@ fn (mut r Reader) read_exact(count int) ![]u8 {
 // at_frame_boundary reports whether more bytes are coming. It is the only
 // place a clean end of stream is allowed: everywhere else, running out of
 // bytes means the stream was truncated.
+//
+// Linux reports a reset instead when the engine closes the connection with
+// input left unread, as it does when a command ends without taking all of it.
+// The exit code, asked for next, tells whether the command really finished.
 fn (mut r Reader) at_frame_boundary() !bool {
-	return r.fill()!
+	return r.fill() or {
+		if err.code() == C.ECONNRESET {
+			return false
+		}
+		return err
+	}
 }
 
 // read_to_end returns everything up to the close of the connection.
