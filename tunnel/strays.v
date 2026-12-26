@@ -10,7 +10,7 @@ import os
 // directory. Without this, such a tunnel would stay open until the machine is
 // rebooted, with nothing able to name it.
 fn strays(host string, local_socket string, tracked int) []int {
-	listing := os.execute('ps -axo pid=,args=')
+	listing := os.exec(['ps', '-axo', 'pid=,args='])
 	if listing.exit_code != 0 {
 		return []
 	}
@@ -19,8 +19,8 @@ fn strays(host string, local_socket string, tracked int) []int {
 	for line in listing.output.split_into_lines() {
 		trimmed := line.trim_space()
 		pid := trimmed.all_before(' ')
-		arguments := trimmed.all_after(' ')
-		if !is_our_tunnel(arguments, host, local_socket) {
+		command_line := trimmed.all_after(' ')
+		if !is_our_tunnel(command_line, host, local_socket) {
 			continue
 		}
 		number := pid.int()
@@ -35,7 +35,7 @@ fn strays(host string, local_socket string, tracked int) []int {
 // recorded weeks ago may since have been recycled by an unrelated process of
 // the same user, and killing that would be drc's fault.
 pub fn is_ours(pid int, host string, local_socket string) bool {
-	result := os.execute('ps -p ${pid} -o args=')
+	result := os.exec(['ps', '-p', pid.str(), '-o', 'args='])
 	if result.exit_code != 0 {
 		return false
 	}

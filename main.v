@@ -74,7 +74,9 @@ what to fix.'
 		name:        'up'
 		usage:       '<distro> [name]'
 		description: '<distro> [name] — create or restart the container'
-		execute:     up_execute
+		execute:     fn (cmd Command) ! {
+			dispatch(cmd, 1, 2, up_action)
+		}
 	}
 	up.add_flag(Flag{
 		flag:        .int_array

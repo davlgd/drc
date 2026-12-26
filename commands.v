@@ -128,7 +128,7 @@ fn enter_action(mut app App, _args []string) !int {
 	}
 
 	cli := engine_cli(app.state.socket)
-	return os.system('ssh -t -- ${os.quoted_path(app.host)} ${cli} exec -it ${container} ${shell}')
+	return os.system_args(['ssh', '-t', '--', app.host, cli, 'exec', '-it', container, shell])
 }
 
 // list_action shows the containers drc manages on this host.

@@ -22,6 +22,11 @@ const ready_timeout = 10 * time.second
 // poll_interval separates two attempts while waiting for the forward.
 const poll_interval = 50 * time.millisecond
 
+// max_socket_path is the shortest limit a Unix socket address has across the
+// systems drc runs on. A path beyond it is truncated by the kernel rather
+// than refused, which would bind a socket nobody can find.
+const max_socket_path = 104
+
 // discover_socket asks the remote host which container engine socket it has.
 // The answer is stable for a given host and worth caching.
 pub fn discover_socket(host string) !string {
@@ -29,12 +34,11 @@ pub fn discover_socket(host string) !string {
 	// grants its owner's containers, where /var/run/docker.sock grants root
 	// on the host. The first one that exists wins.
 	//
-	// Three layers quote this probe: V escapes `\$` so the string reaches the
-	// shell intact, the outer single quotes keep the local shell from
-	// expanding it, and the remote shell is the only one that evaluates it.
-	// This is the one place a shell is involved, and it runs no user input.
-	probe := '\'r="\${XDG_RUNTIME_DIR:-/run/user/\$(id -u)}"; for s in "\$r/podman/podman.sock" "\$r/docker.sock" /var/run/docker.sock; do [ -S "\$s" ] && echo "\$s" && exit 0; done\''
-	result := os.execute('${ssh_path()!} -- ${os.quoted_path(host)} ${probe}')
+	// No local shell is involved: the raw string reaches ssh as one argument,
+	// and the remote shell is the only one that evaluates it. It holds no user
+	// input.
+	probe := r'r="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"; for s in "$r/podman/podman.sock" "$r/docker.sock" /var/run/docker.sock; do [ -S "$s" ] && echo "$s" && exit 0; done'
+	result := os.exec([ssh_path()!, '--', host, probe])
 	if result.exit_code != 0 {
 		return error('asking ${host} for its engine socket: ${result.output.trim_space()}')
 	}
@@ -49,11 +53,6 @@ pub fn discover_socket(host string) !string {
 // open forwards local_socket to remote_socket on host and returns the pid of
 // the ssh process holding it. The process outlives the caller so that later
 // invocations reuse the same connection.
-// max_socket_path is the shortest limit a Unix socket address has across the
-// systems drc runs on. A path beyond it is truncated by the kernel rather
-// than refused, which would bind a socket nobody can find.
-const max_socket_path = 104
-
 pub fn open(host string, local_socket string, remote_socket string, ports []int) !int {
 	if local_socket.len >= max_socket_path {
 		return error('the socket path for this host is ${local_socket.len} characters, over the ${max_socket_path} a Unix socket allows: use a shorter host alias')
@@ -71,16 +70,16 @@ pub fn open(host string, local_socket string, remote_socket string, ports []int)
 	log := '${local_socket}.log'
 	os.rm(log) or {}
 
-	mut arguments := ['-N', '-o', 'ExitOnForwardFailure=yes', '-E', log, '-L', forward]
+	mut ssh_arguments := ['-N', '-o', 'ExitOnForwardFailure=yes', '-E', log, '-L', forward]
 	// A published port is bound to the host's loopback only, so it needs a
 	// forward of its own to be reachable from here.
 	for port in ports {
-		arguments << ['-L', '${port}:127.0.0.1:${port}']
+		ssh_arguments << ['-L', '${port}:127.0.0.1:${port}']
 	}
-	arguments << ['--', host]
+	ssh_arguments << ['--', host]
 
 	mut process := os.new_process(ssh_path()!)
-	process.set_args(arguments)
+	process.set_args(ssh_arguments)
 	// ssh cannot prompt for anything once drc has exited, so its input is
 	// tied off.
 	process.set_stdin_path(null_device)

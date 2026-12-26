@@ -1,6 +1,6 @@
 # Development
 
-V 0.5.2 or later. No dependencies to fetch.
+V 0.5.3 or later. No dependencies to fetch.
 
 ```console
 $ v .              # debug build
@@ -24,8 +24,6 @@ Run `v -prod .` as well as `v test .` before pushing: the tests exercise the pur
 ## Notes for contributors
 
 The command line is built on V's standard `cli` module, in POSIX mode so long flags take two dashes. The `help` command is registered by the project rather than left to the default, because the built-in one prints nothing for a root command invoked without arguments.
-
-Two functions are named rather than inline closures — `print_help` and `up_execute` — because `v fmt` collapses a closure body onto a single line inside a struct literal, and CI verifies formatting.
 
 ## CI
 

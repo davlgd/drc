@@ -83,9 +83,6 @@ fn help_command() Command {
 }
 
 // print_help renders the root help, or the help of the one command named.
-//
-// It is a named function rather than a closure because `v fmt` collapses a
-// closure body onto a single line here, which the CI would then freeze.
 fn print_help(cmd Command) ! {
 	root := if cmd.parent != unsafe { nil } { cmd.parent } else { &cmd }
 
@@ -133,12 +130,6 @@ fn check_host_argument(arguments []string) ! {
 			return error('${argument} needs an ssh host name, not `${value}`')
 		}
 	}
-}
-
-// up_execute is a named function rather than a closure because `v fmt`
-// collapses a closure body onto one line inside a struct literal.
-fn up_execute(cmd Command) ! {
-	dispatch(cmd, 1, 2, up_action)
 }
 
 @[noreturn]
