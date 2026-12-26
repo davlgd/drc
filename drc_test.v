@@ -3,6 +3,7 @@ module main
 import cli { Command }
 import os
 import state
+import v.vmod
 
 // These cover the pure decisions: what an image name expands to, what a
 // container ends up called, and the shape of the command tree.
@@ -304,4 +305,9 @@ fn test_a_standard_input_that_cannot_be_read_is_not_forwarded() {
 	assert redirected == 0
 	assert write_only == -1
 	assert closed == -1
+}
+
+fn test_the_reported_version_is_the_one_of_the_module() {
+	// Both are written by hand, and only one of them reaches the binary.
+	assert vmod.decode(@VMOD_FILE)!.version == version
 }
