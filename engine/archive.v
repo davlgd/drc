@@ -122,8 +122,9 @@ fn (mut e Extractor) dir_block(mut read tar.Read, _size u64) {
 	if e.failure != '' {
 		return
 	}
-	directory := e.resolve(read.get_path())
-	if refusal := e.symlink_component(directory) {
+	name := read.get_path()
+	directory := e.resolve(name)
+	if refusal := e.symlink_component(name) {
 		e.fail(refusal)
 		return
 	}
@@ -134,10 +135,11 @@ fn (mut e Extractor) file_block(mut read tar.Read, size u64) {
 	if e.failure != '' {
 		return
 	}
-	e.target = e.resolve(read.get_path())
+	name := read.get_path()
+	e.target = e.resolve(name)
 	e.remaining = size
 
-	if refusal := e.symlink_component(e.target) {
+	if refusal := e.symlink_component(name) {
 		e.fail(refusal)
 		return
 	}
@@ -192,33 +194,43 @@ fn (e &Extractor) resolve(name string) string {
 	if !e.into_directory {
 		return e.destination
 	}
-	segments := name.split('/').filter(it != '' && it != '.' && it != '..')
-	return os.join_path(e.destination, segments.join('/'))
+	return os.join_path(e.destination, safe_segments(name).join('/'))
 }
 
-// symlink_component returns a refusal when a path element below the
-// destination is already a symlink.
+// safe_segments splits an entry name, without the segments that would leave
+// the destination or stay in place.
+//
+// A backslash separates too: `os.join_path` turns it into a slash, so `..\up`
+// left as a single segment would climb out.
+fn safe_segments(name string) []string {
+	return name.replace('\\', '/').split('/').filter(it != '' && it != '.' && it != '..')
+}
+
+// symlink_component returns a refusal when an element of an entry name is
+// already a symlink below the destination.
 //
 // Cleaning a name keeps it lexically inside the destination, which is not the
 // same as staying inside it on disk: an existing `dest/link -> /elsewhere`
 // would let the entry `link/payload` be written outside. Archives come from
 // the remote host, and so does whatever created those links.
-fn (e &Extractor) symlink_component(target string) ?string {
+//
+// The name is walked rather than the resolved path, which is normalised and
+// may no longer start with the destination as it was typed.
+fn (e &Extractor) symlink_component(name string) ?string {
 	if !e.into_directory {
 		return none
 	}
 
 	mut current := e.destination
-	for element in target.all_after(e.destination).split('/') {
-		if element == '' || element == '.' {
-			continue
-		}
-		current = os.join_path(current, element)
-		if !os.exists(current) {
-			return none // does not exist yet, so nothing can be followed
-		}
+	for segment in safe_segments(name) {
+		current = os.join_path(current, segment)
+		// Checked first: `os.exists` follows links, so a dangling one looks
+		// like a path that is free to create.
 		if os.is_link(current) {
 			return 'refusing to write through the symlink ${current}'
+		}
+		if !os.exists(current) {
+			return none // does not exist yet, so nothing can be followed
 		}
 	}
 	return none

@@ -38,7 +38,8 @@ fn test_every_archive_entry_stays_under_the_destination() {
 		destination:    '/tmp/dest'
 		into_directory: true
 	}
-	for name in ['../outside', 'a/../../outside', '/etc/passwd', 'a/b/../../../outside', './././x'] {
+	for name in ['../outside', 'a/../../outside', '/etc/passwd', 'a/b/../../../outside', './././x',
+		'..\\outside', 'a\\..\\..\\outside'] {
 		resolved := extractor.resolve(name)
 		assert resolved.starts_with('/tmp/dest'), '${name} resolved to ${resolved}'
 		assert !resolved.contains('/..'), '${name} resolved to ${resolved}'
