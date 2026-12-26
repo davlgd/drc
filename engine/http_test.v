@@ -88,7 +88,8 @@ fn test_a_failed_read_does_not_end_an_answer_without_a_length() {
 	mut reader := new_reader(mut conn)
 	// Reading a closed descriptor fails, which is not the peer closing.
 	conn.close()!
-	reader.read_to_end() or { return }
+	mut body := &Body{}
+	reader.read_body({}, mut body) or { return }
 	assert false, 'a failed read was taken for the end of the answer'
 }
 
@@ -138,4 +139,13 @@ fn test_a_failed_read_between_two_frames_is_not_the_end_of_the_output() {
 	conn.close()!
 	reader.at_frame_boundary() or { return }
 	assert false, 'a failed read was taken for the end of the output'
+}
+
+fn test_an_answer_held_in_memory_is_bounded() {
+	mut body := &Body{
+		content: []u8{len: max_payload - 1}
+	}
+	body.write([u8(0)])!
+	body.write([u8(0)]) or { return }
+	assert false, 'the limit was not applied'
 }

@@ -1,7 +1,9 @@
 module engine
 
 import archive.tar
+import crypto.rand
 import os
+import strconv
 import ustar
 
 // executable_mode and file_mode are the permissions drc records on the way
@@ -36,55 +38,202 @@ pub fn (c &Client) copy_to(container string, local_path string, remote_dir strin
 // file is written to local_path itself.
 pub fn (c &Client) copy_from(container string, remote_path string, local_path string) ! {
 	path := '/containers/${escape(container)}/archive?path=${escape(remote_path)}'
-	response := c.do(path: path) or {
-		return error('downloading from ${container}: ${err.msg()}')
+	mut unpacker := new_unpacker(local_path)!
+	defer {
+		unpacker.extractor.abandon()
 	}
+	c.receive(Request{ path: path }, mut unpacker) or {
+		// What stopped the copy may be on this side.
+		if unpacker.extractor.failure != '' {
+			return error(unpacker.extractor.failure)
+		}
+		return error('downloading from ${container}: ${err.msg()}${unpacker.extractor.leftover()}')
+	}
+	unpacker.finish()!
+}
 
-	// A destination that does not exist yet is treated as a directory when
-	// the archive holds more than one entry, so pulling a tree into a fresh
-	// path does not collapse into a single file.
-	//
+// max_extended_header bounds the headers that describe the entry that follows
+// them. They hold a path and a few attributes.
+const max_extended_header = 1024 * 1024
+
+// max_size is the largest size that fits the field of a header.
+const max_size = u64(0o77777777777)
+
+const malformed_archive = error('the engine sent a malformed archive')
+
+// Unpacker extracts an archive while it is being received, one tar block at a
+// time, so its size is only limited by the disk.
+struct Unpacker {
+mut:
+	extractor &Extractor
+	untar     &tar.Untar
+	block     []u8
+	ended     bool
+
+	// extension is the kind of the extended header being read, of which
+	// `missing` bytes are still to come. `records` collects those of a pax
+	// header, `size` and `path` are what it announced for the next entry.
+	extension u8
+	missing   u64
+	records   []u8
+	size      ?u64
+	path      ?string
+}
+
+fn new_unpacker(destination string) !&Unpacker {
 	// The reader is passed as a reference: an interface built from a value
 	// receives a copy, and every write the extractor records — the current
 	// target, the first failure — would be lost.
-	mut extractor := &Extractor{
-		destination:    local_path
-		into_directory: os.is_dir(local_path) || holds_several_entries(response.body)
+	extractor := &Extractor{
+		destination:    destination
+		into_directory: os.is_dir(destination)
+		mark:           rand.bytes(8)!.hex()
 	}
-	mut untar := tar.new_untar(extractor)
-	untar.read_all_blocks(response.body)!
-
-	if extractor.failure != '' {
-		return error(extractor.failure)
+	return &Unpacker{
+		extractor: extractor
+		untar:     tar.new_untar(extractor)
+		block:     []u8{cap: ustar.block_size}
 	}
 }
 
-// holds_several_entries reports whether a tar stream carries more than one
-// header block, which is what tells a single file apart from a tree.
-fn holds_several_entries(archive []u8) bool {
-	mut counter := &EntryCounter{}
-	mut untar := tar.new_untar(counter)
-	untar.read_all_blocks(archive) or { return false }
-	return counter.entries > 1
+fn (mut u Unpacker) write(data []u8) !int {
+	mut start := 0
+	for start < data.len && !u.ended {
+		take := int_min(ustar.block_size - u.block.len, data.len - start)
+		u.block << data[start..start + take]
+		start += take
+		if u.block.len == ustar.block_size {
+			u.unpack()!
+			u.block.clear()
+		}
+	}
+	return data.len
 }
 
-// EntryCounter is a reader that records nothing but how many entries it saw.
-struct EntryCounter {
-mut:
-	entries int
+fn (mut u Unpacker) unpack() ! {
+	if u.missing > 0 {
+		u.read_extension()!
+		// V's reader does not know these kinds, and would take their content
+		// for the header of an entry.
+		if u.extension in [pax_header, gnu_long_link] {
+			return
+		}
+	} else if u.extractor.remaining == 0 {
+		u.check_header()!
+	}
+
+	result := u.untar.read_single_block(u.block)!
+	if u.extractor.failure != '' {
+		return error(u.extractor.failure)
+	}
+	u.ended = result == .end_archive
 }
 
-fn (mut c EntryCounter) dir_block(mut _read tar.Read, _size u64) {
-	c.entries++
+// Type flags of the headers whose content describes other entries.
+const pax_header = u8(`x`)
+const pax_global_header = u8(`g`)
+const gnu_long_name = u8(`L`)
+const gnu_long_link = u8(`K`)
+
+// check_header looks for what V's reader does not handle. It ignores a size
+// that does not fit the field of the header, which is the case above 8 GB: it
+// would create an empty file and take the content for headers. It also
+// reserves whatever memory a long name asks for.
+fn (mut u Unpacker) check_header() ! {
+	field := u.block[ustar.size_offset..ustar.size_offset + ustar.size_width].clone()
+	size := strconv.parse_uint(field.bytestr().trim(' \0'), 8, 64) or {
+		// An empty field stands for 0, as in the blocks that end the archive.
+		if field.any(it !in [` `, 0]) {
+			// A size that needs more than octal digits sets the first bit.
+			return if field[0] & 0x80 != 0 { u.too_large() } else { malformed_archive }
+		}
+		u64(0)
+	}
+	kind := u.block[ustar.typeflag_offset]
+	if kind in [pax_header, pax_global_header, gnu_long_name, gnu_long_link] {
+		if size > max_extended_header {
+			return error('the archive holds an extended header of ${size} bytes')
+		}
+		u.extension = kind
+		u.missing = size
+		u.records.clear()
+		return
+	}
+	if announced := u.size {
+		if announced != size {
+			return if announced > max_size { u.too_large() } else { malformed_archive }
+		}
+	}
+	u.size = none
+	u.extractor.path = u.path
+	u.path = none
 }
 
-fn (mut c EntryCounter) file_block(mut _read tar.Read, _size u64) {
-	c.entries++
+fn (u &Unpacker) too_large() IError {
+	return error('${u.entry_name()} is too large: files over 8 GB are not supported')
 }
 
-fn (mut c EntryCounter) data_block(mut _read tar.Read, _data []u8, _pending int) {}
+// entry_name returns the name of the current entry, for error messages.
+fn (u &Unpacker) entry_name() string {
+	return u.path or { u.block[..ustar.name_width].bytestr().all_before('\0') }
+}
 
-fn (mut c EntryCounter) other_block(mut _read tar.Read, _details string) {}
+fn (mut u Unpacker) read_extension() ! {
+	take := if u.missing < u64(u.block.len) { int(u.missing) } else { u.block.len }
+	u.missing -= u64(take)
+	if u.extension != pax_header {
+		return
+	}
+	u.records << u.block[..take]
+	if u.missing == 0 {
+		u.read_records()!
+	}
+}
+
+// read_records looks for a size and a path in the pax header. A record is its
+// own length in decimal, a space, `key=value` and a newline. The value may hold
+// newlines too, so only the length tells where a record ends.
+fn (mut u Unpacker) read_records() ! {
+	mut start := 0
+	for start < u.records.len {
+		// Ten digits are more than the longest header takes.
+		length := u.records[start..int_min(start + 10, u.records.len)].bytestr().all_before(' ')
+		end := start + int(strconv.parse_uint(length, 10, 31) or { 0 })
+		if end <= start + length.len + 1 || end > u.records.len || u.records[end - 1] != `\n` {
+			return error('the archive holds a malformed pax header')
+		}
+		record := u.records[start + length.len + 1..end].bytestr()
+		if record.starts_with('size=') {
+			u.size = strconv.parse_uint(record.all_after('=').trim_right('\n'), 10, 64) or {
+				return error('the archive holds a malformed pax header')
+			}
+		} else if record.starts_with('path=') {
+			// The engine puts names that are long or not plain ASCII here, and
+			// what is left of them in the header.
+			path := record['path='.len..record.len - 1]
+			if path == '' || path.contains('\0') {
+				return error('the archive holds a malformed pax header')
+			}
+			u.path = path
+		}
+		start = end
+	}
+}
+
+// finish checks that the archive was complete. An engine that fails halfway
+// may still end its answer cleanly, and only the two closing blocks tell.
+fn (mut u Unpacker) finish() ! {
+	if !u.ended {
+		return error('the engine sent a truncated archive${u.extractor.leftover()}')
+	}
+	if u.extractor.entries == 0 {
+		return error('nothing to copy: links and special files are skipped')
+	}
+	u.extractor.settle()
+	if u.extractor.failure != '' {
+		return error(u.extractor.failure)
+	}
+}
 
 // add_entry appends a path to the archive under name, recursing into
 // directories.
@@ -110,19 +259,65 @@ fn add_entry(mut writer ustar.Writer, path string, name string) ! {
 // Extractor unpacks a tar stream to disk. The reader interface cannot
 // propagate errors, so the first failure is recorded and reported afterwards.
 struct Extractor {
-	destination    string
-	into_directory bool
+	destination string
 mut:
-	failure   string
+	// into_directory tells whether entries go below the destination or are the
+	// destination itself. When nothing exists there yet, it depends on whether
+	// a second entry follows the first.
+	into_directory bool
+	entries        int
+	first          string
+
+	// path is the name of the current entry when its header does not hold it.
+	path ?string
+
+	failure string
+	// A file is written to `partial`, next to its target, and takes its place
+	// once it is complete. An interrupted copy leaves the previous file alone.
 	target    string
+	partial   string
+	mark      string // tells the partial files of this copy from others
+	output    int = -1
 	remaining u64
+	// unfinished is set while the current file lacks some of its content.
+	unfinished bool
 }
 
-fn (mut e Extractor) dir_block(mut read tar.Read, _size u64) {
-	if e.failure != '' {
+// admit counts an entry in, and settles where the archive goes.
+fn (mut e Extractor) admit(name string) {
+	e.entries++
+	if e.entries == 1 {
+		e.first = name
 		return
 	}
-	name := read.get_path()
+	if e.into_directory || e.failure != '' {
+		return
+	}
+
+	// The first entry was taken for the destination itself. More of them need
+	// a directory, where the first one goes under its own name.
+	if e.target == '' {
+		e.into_directory = true
+		e.make_directory(e.first)
+		return
+	}
+	if e.partial == '' || os.exists(e.destination) {
+		// Without a partial file, the first entry is already in there.
+		written := if e.partial == '' { ', and now holds ${e.first}' } else { '' }
+		e.fail('the archive holds several files, but ${e.destination} is not a directory${written}')
+		return
+	}
+	e.into_directory = true
+	e.target = e.resolve(e.first)
+	parent := os.dir(e.target)
+	os.mkdir_all(parent) or {
+		e.fail('creating ${parent}: ${err.msg()}')
+		return
+	}
+	e.settle()
+}
+
+fn (mut e Extractor) make_directory(name string) {
 	directory := e.resolve(name)
 	if refusal := e.symlink_component(name) {
 		e.fail(refusal)
@@ -131,56 +326,237 @@ fn (mut e Extractor) dir_block(mut read tar.Read, _size u64) {
 	os.mkdir_all(directory) or { e.fail('creating ${directory}: ${err.msg()}') }
 }
 
+fn (mut e Extractor) dir_block(mut read tar.Read, _size u64) {
+	name := e.path or { read.get_path() }
+	e.admit(name)
+	if e.failure == '' {
+		e.make_directory(name)
+	}
+}
+
 fn (mut e Extractor) file_block(mut read tar.Read, size u64) {
+	name := e.path or { read.get_path() }
+	e.admit(name)
 	if e.failure != '' {
 		return
 	}
-	name := read.get_path()
-	e.target = e.resolve(name)
-	e.remaining = size
-
 	if refusal := e.symlink_component(name) {
 		e.fail(refusal)
 		return
 	}
-
+	e.target = e.resolve(name)
 	parent := os.dir(e.target)
 	os.mkdir_all(parent) or {
 		e.fail('creating ${parent}: ${err.msg()}')
 		return
 	}
-	os.write_file(e.target, '') or {
+	e.open() or {
 		e.fail('writing ${e.target}: ${err.msg()}')
 		return
 	}
+	e.remaining = size
+	if size == 0 {
+		e.complete()
+	}
+}
+
+// open prepares the file that receives the content of the target.
+fn (mut e Extractor) open() ! {
+	if e.is_written_in_place() || !e.open_partial()! {
+		e.output = open_descriptor(e.target, C.O_CREAT | C.O_TRUNC, 0o666)!
+	}
+	e.unfinished = true
+}
+
+// open_partial creates a partial file that can take the place of the target. It
+// reports false when that would change who owns the target.
+fn (mut e Extractor) open_partial() !bool {
+	// Not `os.join_path`, which turns a backslash into a slash.
+	partial := os.dir(e.target) + '/.drc-${e.mark}.partial'
+	previous := os.stat(e.target) or {
+		e.output = create_new(partial, 0o666)!
+		e.partial = partial
+		return true
+	}
+
+	// Closed to others until it has the permissions of the target.
+	e.output = create_new(partial, 0o600)!
+	e.partial = partial
+	created := os.stat(partial)!
+	if created.uid == previous.uid && created.gid == previous.gid {
+		os.chmod(partial, int(previous.mode & 0o777))!
+		return true
+	}
+	e.abandon()
+	return false
+}
+
+fn open_descriptor(path string, flags int, mode int) !int {
+	descriptor := C.open(&char(path.str), C.O_WRONLY | C.O_CLOEXEC | flags, mode)
+	if descriptor < 0 {
+		return error(os.posix_get_error_msg(C.errno))
+	}
+	return descriptor
+}
+
+// create_new creates a file, and fails if there is already something at this
+// path. In a shared directory, it could be a symlink that leads elsewhere.
+fn create_new(path string, mode int) !int {
+	return open_descriptor(path, C.O_CREAT | C.O_EXCL, mode) or {
+		return error('creating ${path}: ${err.msg()}')
+	}
+}
+
+// is_written_in_place tells whether the target must not be replaced. A device
+// or a pipe takes the content itself, so does what the destination links to, and
+// a file with several names has to stay the same under all of them. A file may
+// also be writable in a directory that is not. The other way round, replacing a
+// read-only file would work, where opening it is refused.
+fn (e &Extractor) is_written_in_place() bool {
+	if os.is_link(e.target) {
+		return true
+	}
+	// Not `os.is_file`, which is true for anything but a directory.
+	previous := os.stat(e.target) or { return false }
+	return previous.get_filetype() != .regular || previous.nlink > 1 || !os.is_writable(e.target)
+		|| !os.is_writable(os.dir(e.target))
 }
 
 fn (mut e Extractor) data_block(mut _read tar.Read, data []u8, _pending int) {
-	if e.failure != '' || e.target == '' || e.remaining == 0 {
+	if e.failure != '' || e.remaining == 0 {
 		return
 	}
 
 	// The last block of a file is padded to 512 bytes; only the bytes the
 	// header announced belong to the file.
 	take := if u64(data.len) > e.remaining { int(e.remaining) } else { data.len }
-	mut file := os.open_append(e.target) or {
-		e.fail('writing ${e.target}: ${err.msg()}')
-		return
-	}
-	defer {
-		file.close()
-	}
-
-	file.write(data[..take]) or {
-		e.fail('writing ${e.target}: ${err.msg()}')
+	write_all(e.output, data[..take]) or {
+		e.fail('writing ${e.target}: ${err.msg()}${e.leftover()}')
 		return
 	}
 	e.remaining -= u64(take)
+	if e.remaining == 0 {
+		e.complete()
+	}
 }
 
-// other_block covers the entry kinds drc does not create — symlinks,
-// devices, pax records. They are skipped rather than reported: an archive
-// holding them is still usable for what was asked.
+fn write_all(descriptor int, data []u8) ! {
+	mut start := 0
+	for start < data.len {
+		written := int(C.write(descriptor, unsafe { &data[start] }, data.len - start))
+		if written < 0 {
+			if C.errno == C.EINTR {
+				continue
+			}
+			return error(os.posix_get_error_msg(C.errno))
+		}
+		start += written
+	}
+}
+
+// close_output reports what a write could not: some filesystems only send the
+// content, and learn that the disk is full, at this point.
+fn close_output(descriptor int) ! {
+	if C.close(descriptor) != 0 {
+		return error(os.posix_get_error_msg(C.errno))
+	}
+}
+
+// complete ends a file. One that is the destination itself still has to wait,
+// since another entry would turn the destination into a directory.
+fn (mut e Extractor) complete() {
+	output := e.output
+	e.output = -1
+	close_output(output) or {
+		e.fail('writing ${e.target}: ${err.msg()}${e.leftover()}')
+		return
+	}
+	e.unfinished = false
+	if e.into_directory {
+		e.settle()
+	}
+}
+
+// settle puts a complete file in its place.
+fn (mut e Extractor) settle() {
+	if e.partial == '' {
+		return
+	}
+	os.rename(e.partial, e.target) or { e.overwrite(err.msg()) }
+	if e.failure == '' {
+		e.partial = ''
+	}
+}
+
+// overwrite copies the partial file into a target that can be written and
+// refuses to be replaced, for the given reason. One that is mounted in a
+// container does.
+fn (mut e Extractor) overwrite(reason string) {
+	// Nothing is truncated unless there is something to write instead.
+	mut source := os.open(e.partial) or {
+		e.fail('replacing ${e.target}: ${reason}')
+		return
+	}
+	defer {
+		source.close()
+	}
+	output := open_descriptor(e.target, C.O_TRUNC, 0) or {
+		e.fail('replacing ${e.target}: ${reason}; writing it: ${err.msg()}')
+		return
+	}
+	fill_from(output, mut source, os.file_size(e.partial)) or {
+		e.fail('writing ${e.target}: ${err.msg()}; it is incomplete, but ${e.partial} is not')
+		// The only complete copy has to stay.
+		e.partial = ''
+		return
+	}
+	os.rm(e.partial) or {
+		e.fail('${e.target} is complete, but ${e.partial} cannot be removed: ${err.msg()}')
+	}
+}
+
+// fill_from writes the content of a file to a descriptor, and closes it.
+fn fill_from(output int, mut source os.File, size u64) ! {
+	copy_all(output, mut source, size) or {
+		os.fd_close(output)
+		return err
+	}
+	close_output(output)!
+}
+
+fn copy_all(output int, mut source os.File, size u64) ! {
+	mut buffer := []u8{len: buffer_size}
+	mut missing := size
+	for missing > 0 {
+		count := source.read(mut buffer)!
+		write_all(output, buffer[..count])!
+		missing -= u64(count)
+	}
+}
+
+// abandon drops the file that an interrupted copy leaves unfinished.
+fn (mut e Extractor) abandon() {
+	if e.output >= 0 {
+		os.fd_close(e.output)
+		e.output = -1
+	}
+	if e.partial != '' {
+		// The copy has already failed for a reason that matters more, and what
+		// stays there cannot be taken for the target.
+		os.rm(e.partial) or {}
+		e.partial = ''
+	}
+}
+
+// leftover completes the error that interrupts a file written in place, which
+// cannot be dropped.
+fn (e &Extractor) leftover() string {
+	return if e.unfinished && e.partial == '' { '; ${e.target} is incomplete' } else { '' }
+}
+
+// other_block covers the entry kinds drc does not create: links, devices and
+// pipes. They are skipped rather than reported, unless there is nothing else: an
+// archive holding them is still usable for what was asked.
 fn (mut e Extractor) other_block(mut _read tar.Read, _details string) {}
 
 // resolve maps an archive entry to a local path that always stays under the
