@@ -58,13 +58,25 @@ pub fn discover_socket(host string) !string {
 		return error('asking ${host} for its engine socket: ${result.output.trim_space()}')
 	}
 
-	socket := result.output.trim_space()
-	if socket == '' {
-		return NoEngineSocket{
+	return found_socket(result.output) or {
+		NoEngineSocket{
 			host: host
 		}
 	}
-	return socket
+}
+
+// found_socket extracts the answer of the probe from what ssh printed.
+//
+// The output also holds ssh's own warnings and whatever the startup files of
+// the remote shell print, so only a line shaped like a candidate counts. The
+// last one is kept, since the probe runs after both.
+fn found_socket(output string) ?string {
+	lines := output.split_into_lines().map(it.trim_space())
+	sockets := lines.filter(it.starts_with('/') && it.ends_with('.sock'))
+	if sockets.len == 0 {
+		return none
+	}
+	return sockets.last()
 }
 
 // open forwards local_socket to remote_socket on host and returns the pid of
