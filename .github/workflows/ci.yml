@@ -40,3 +40,33 @@ jobs:
       # step rather than an implied one.
       - name: Build
         run: v -prod . -o drc
+
+  # The oldest V the documentation promises. Its formatter and vet may disagree
+  # with the latest ones, so only what a user needs is checked.
+  oldest:
+    name: Check with V 0.5.3
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      # The released binary, because setup-v builds V from source with the latest
+      # compiler, which no longer accepts the source of 0.5.3.
+      - name: Setup V 0.5.3
+        env:
+          SHA256: e4af4b5a14bba7c070e1a0fdf504b28e96ed9a040a7c6ffdbe7d4c9fed7501e7
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLO https://github.com/vlang/v/releases/download/0.5.3/v_linux.zip
+          echo "$SHA256  v_linux.zip" | sha256sum --check
+          unzip -q v_linux.zip
+          echo "$RUNNER_TEMP/v" >> "$GITHUB_PATH"
+
+      - name: Version
+        run: v version | grep -F 'V 0.5.3'
+
+      - name: Tests
+        run: v test .
+
+      - name: Build
+        run: v -prod . -o drc

@@ -32,8 +32,10 @@ const max_socket_path = 104
 // The candidates are tried in order of least privilege: a rootless socket
 // grants its owner's containers, where /var/run/docker.sock grants root on the
 // host. Finding none is not a failure, so that any other status than 0 means
-// that ssh or the remote shell failed. It holds no user input.
-const socket_probe = r'r="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"; for s in "$r/podman/podman.sock" "$r/docker.sock" /var/run/docker.sock; do [ -S "$s" ] && echo "$s" && exit 0; done; exit 0'
+// that ssh or the remote shell failed. The empty line printed first keeps the
+// path on a line of its own when the startup files of the shell print something
+// without a final newline. It holds no user input.
+const socket_probe = r'r="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"; for s in "$r/podman/podman.sock" "$r/docker.sock" /var/run/docker.sock; do [ -S "$s" ] && echo && echo "$s" && exit 0; done; exit 0'
 
 // NoEngineSocket is the error of a host that ssh reaches, but where no
 // container engine listens.
@@ -50,10 +52,7 @@ pub fn (e NoEngineSocket) msg() string {
 // discover_socket asks the remote host which container engine socket it has.
 // The answer is stable for a given host and worth caching.
 pub fn discover_socket(host string) !string {
-	// No local shell is involved: the probe reaches ssh as one argument, and
-	// the remote shell is the only one that evaluates it. `-n` keeps ssh from
-	// consuming the input meant for the command that follows.
-	result := os.exec([ssh_path()!, '-n', '--', host, socket_probe])
+	result := os.exec(probe_command(ssh_path()!, host))
 	if result.exit_code != 0 {
 		return error('asking ${host} for its engine socket: ${result.output.trim_space()}')
 	}
@@ -63,6 +62,15 @@ pub fn discover_socket(host string) !string {
 			host: host
 		}
 	}
+}
+
+// probe_command builds the ssh call that looks for the socket.
+//
+// No local shell is involved: the probe reaches ssh as one argument, and the
+// remote shell is the only one that evaluates it. `-n` keeps ssh from
+// consuming the input meant for the command that follows.
+fn probe_command(ssh string, host string) []string {
+	return [ssh, '-n', '--', host, socket_probe]
 }
 
 // found_socket extracts the answer of the probe from what ssh printed.

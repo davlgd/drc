@@ -4,6 +4,7 @@ import io
 import net
 import net.unix
 import os
+import time
 
 // answer_once accepts one connection, sends a canned answer and closes.
 fn answer_once(mut listener unix.StreamListener, answer string) {
@@ -31,13 +32,39 @@ fn request_answered_with(answer string) !Response {
 	return response
 }
 
-// The engine answers `start` and `rm` with a 204 that announces no length, so
-// the body ends when the connection closes.
-fn test_a_closed_connection_ends_an_answer_without_a_length() {
-	empty := request_answered_with('HTTP/1.1 204 No Content\r\n\r\n')!
-	assert empty.status == 204
-	assert empty.body.len == 0
+// The engine answers `start` and `rm` with a 204, or a 304 when there was
+// nothing to do. Neither has a body, so the connection may stay open.
+fn test_an_answer_without_a_body_does_not_wait_for_the_connection_to_close() {
+	for status in [204, 304] {
+		path := os.join_path(os.temp_dir(), 'drc${os.getpid()}.sock')
+		mut listener := unix.listen_stream(path)!
+		answered := chan int{cap: 1}
+		client := spawn fn (path string, answered chan int) {
+			response := new(path).do(path: '/_ping') or { return }
+			answered <- response.status
+		}(path, answered)
+		mut conn := listener.accept()!
+		mut buffer := []u8{len: buffer_size}
+		conn.read(mut buffer)!
+		// A length describes the body a 304 leaves out, and must not be waited for.
+		conn.write_string('HTTP/1.1 ${status} Whatever\r\nContent-Length: 10\r\n\r\n')!
 
+		mut received := 0
+		select {
+			received = <-answered {
+			}
+			5 * time.second {
+			}
+		}
+		conn.close()!
+		client.wait()
+		listener.close()!
+		os.rm(path) or {}
+		assert received == status
+	}
+}
+
+fn test_a_closed_connection_ends_an_answer_without_a_length() {
 	text := request_answered_with('HTTP/1.1 200 OK\r\n\r\nOK')!
 	assert text.body.bytestr() == 'OK'
 }
