@@ -32,8 +32,9 @@ const api_version = 'v1.41'
 // buffer_size is the socket read granularity.
 const buffer_size = 32 * 1024
 
-// max_payload bounds anything the engine says it is about to send. Nothing
-// drc asks for comes close; the cap is there so a corrupt length cannot
+// max_payload bounds any answer of the engine that is held in memory. Nothing
+// drc asks for comes close, apart from the archives it downloads, which are
+// written to disk as they arrive; the cap is there so a corrupt length cannot
 // make the client reserve arbitrary memory — or, in V, panic outright on a
 // negative capacity.
 const max_payload = 64 * 1024 * 1024
@@ -173,16 +174,6 @@ fn (mut r Reader) at_frame_boundary() !bool {
 	}
 }
 
-// read_to_end returns everything up to the close of the connection.
-fn (mut r Reader) read_to_end() ![]u8 {
-	mut out := []u8{}
-	for r.fill()! {
-		out << r.buffer[r.start..r.end]
-		r.start = r.end
-	}
-	return out
-}
-
 // Client issues requests to a container engine reachable through a Unix
 // socket.
 pub struct Client {
@@ -270,25 +261,41 @@ fn (mut r Reader) read_head() !(int, map[string]string) {
 	return parts[1].int(), headers
 }
 
+// forward passes exactly count bytes on, without holding more than a buffer.
+fn (mut r Reader) forward(count u64, mut out io.Writer) ! {
+	mut missing := count
+	for missing > 0 {
+		if !r.fill()! {
+			return error('the engine sent ${count - missing} of ${count} expected bytes')
+		}
+		available := r.end - r.start
+		take := if missing < u64(available) { int(missing) } else { available }
+		out.write(r.buffer[r.start..r.start + take])!
+		r.start += take
+		missing -= u64(take)
+	}
+}
+
 // read_body decodes the body according to the framing the headers announce.
-fn (mut r Reader) read_body(headers map[string]string) ![]u8 {
+fn (mut r Reader) read_body(headers map[string]string, mut out io.Writer) ! {
 	if headers['transfer-encoding'].to_lower().contains('chunked') {
-		return r.read_chunked()
+		r.read_chunked(mut out)!
+		return
 	}
 	if length := headers['content-length'] {
 		announced := strconv.parse_uint(length.trim_space(), 10, 64) or {
 			return error('unreadable Content-Length from the engine: ${length}')
 		}
-		if announced > u64(max_payload) {
-			return error('the engine announced ${announced} bytes, over the ${max_payload} byte limit')
-		}
-		return r.read_exact(int(announced))
+		r.forward(announced, mut out)!
+		return
 	}
-	return r.read_to_end()
+	for r.fill()! {
+		out.write(r.buffer[r.start..r.end])!
+		r.start = r.end
+	}
 }
 
-fn (mut r Reader) read_chunked() ![]u8 {
-	mut out := []u8{}
+fn (mut r Reader) read_chunked(mut out io.Writer) ! {
 	for {
 		size := r.read_line()!.all_before(';').trim_space()
 		announced := strconv.parse_uint(size, 16, 64) or {
@@ -297,18 +304,40 @@ fn (mut r Reader) read_chunked() ![]u8 {
 		if announced == 0 {
 			break
 		}
-		if announced > u64(max_payload) || u64(out.len) + announced > u64(max_payload) {
-			return error('chunked body over the ${max_payload} byte limit')
-		}
-		out << r.read_exact(int(announced))!
+		r.forward(announced, mut out)!
 		r.read_line()! // the CRLF closing the chunk
 	}
-	return out
+}
+
+// Body collects an answer in memory, up to max_payload.
+struct Body {
+mut:
+	content []u8
+}
+
+fn (mut b Body) write(data []u8) !int {
+	if b.content.len + data.len > max_payload {
+		return error('the answer is over the ${max_payload} byte limit')
+	}
+	b.content << data
+	return data.len
 }
 
 // do performs one complete request and returns the answer, turning error
 // statuses into V errors so callers never inspect status codes themselves.
 fn (c &Client) do(request Request) !Response {
+	mut body := &Body{}
+	status := c.receive(request, mut body)!
+	return Response{
+		status: status
+		body:   body.content
+	}
+}
+
+// receive does the same, but hands the body over as it arrives, whatever its
+// size. The body of an error is not the one that was asked for, so it ends up
+// in the V error instead.
+fn (c &Client) receive(request Request, mut body io.Writer) !int {
 	mut conn := c.dial()!
 	defer {
 		conn.close() or {}
@@ -317,17 +346,17 @@ fn (c &Client) do(request Request) !Response {
 	send(mut conn, request)!
 	mut reader := new_reader(mut conn)
 	status, headers := reader.read_head()!
+	if status >= 400 {
+		mut problem := &Body{}
+		reader.read_body(headers, mut problem)!
+		return api_error(status, problem.content)
+	}
 	// These two never carry a body, whatever the headers say (RFC 9112, 6.3).
 	// Reading one would wait for the engine to close the connection.
-	payload := if status in [204, 304] { []u8{} } else { reader.read_body(headers)! }
-
-	if status >= 400 {
-		return api_error(status, payload)
+	if status !in [204, 304] {
+		reader.read_body(headers, mut body)!
 	}
-	return Response{
-		status: status
-		body:   payload
-	}
+	return status
 }
 
 // int_min is spelled out rather than imported: pulling in `math` for a

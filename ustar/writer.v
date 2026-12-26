@@ -12,15 +12,16 @@ pub const block_size = 512
 
 // Field offsets and widths of the ustar header, as laid out by POSIX.
 const name_offset = 0
-const name_width = 100
+pub const name_width = 100
 const mode_offset = 100
 const uid_offset = 108
 const gid_offset = 116
-const size_offset = 124
+pub const size_offset = 124
+pub const size_width = 12
 const mtime_offset = 136
 const checksum_offset = 148
 const checksum_width = 8
-const typeflag_offset = 156
+pub const typeflag_offset = 156
 const magic_offset = 257
 const magic_width = 6
 const version_offset = 263
@@ -73,7 +74,7 @@ fn (mut w Writer) add_header(name string, mode u32, size u64, kind u8) ! {
 	put_octal(mut header, mode_offset, 8, u64(mode))
 	put_octal(mut header, uid_offset, 8, 0)
 	put_octal(mut header, gid_offset, 8, 0)
-	put_octal(mut header, size_offset, 12, size)
+	put_octal(mut header, size_offset, size_width, size)
 	put_octal(mut header, mtime_offset, 12, 0)
 	header[typeflag_offset] = kind
 	put_text(mut header, magic_offset, magic_width, 'ustar\0')
