@@ -41,7 +41,7 @@ Other tools solve parts of this — the Docker CLI over `ssh://`, `podman --remo
 
 Download the binary for your platform from the [releases page](https://github.com/davlgd/drc/releases), check it against the published `.sha256`, make it executable and put it on your `PATH`.
 
-Or build it from a checkout — V 0.5.2 or later, no dependencies to fetch:
+Or build it from a checkout — V 0.5.3 or later, no dependencies to fetch:
 
 ```console
 $ v -prod . -o drc

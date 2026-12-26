@@ -9,20 +9,14 @@
 // which is why it speaks HTTP directly rather than pulling in a full SDK.
 module engine
 
+import io
+import net
 import net.unix
 import strconv
-import time
 
 // api_version is the oldest API revision exposing everything drc uses.
 // Asking for it explicitly keeps the client working against newer engines.
 const api_version = 'v1.41'
-
-// io_timeout is set on the socket, but vlib only consults it when a read
-// would block on a non-blocking socket, which drc does not ask for. It is
-// kept because it costs nothing and becomes effective the day the module is
-// built with `-d net_nonblocking_sockets`; until then a wedged engine will
-// hang drc, and `drc down` is the way out.
-const io_timeout = 60 * time.second
 
 // buffer_size is the socket read granularity.
 const buffer_size = 32 * 1024
@@ -58,6 +52,13 @@ fn new_reader(mut conn unix.StreamConn) Reader {
 	}
 }
 
+// is_end_of_stream reports whether a read failed because the peer closed
+// cleanly. V 0.5.3 says so with the message `none`, later versions with
+// `io.Eof`.
+fn is_end_of_stream(err IError) bool {
+	return err is io.Eof || err.msg() == 'none'
+}
+
 // fill tops the buffer up, reporting false once the peer has closed.
 fn (mut r Reader) fill() !bool {
 	if r.start < r.end {
@@ -69,10 +70,9 @@ fn (mut r Reader) fill() !bool {
 
 	count := r.conn.read(mut r.buffer) or {
 		r.drained = true
-		// A peer that closed cleanly raises `none`; anything else is a real
-		// failure, and treating it as an end of stream would present a
+		// Treating a real failure as an end of stream would present a
 		// truncated answer as a complete one.
-		if err.msg() != 'none' {
+		if !is_end_of_stream(err) {
 			return error('reading from the engine: ${err.msg()}')
 		}
 		return false
@@ -159,8 +159,11 @@ fn (c &Client) dial() !&unix.StreamConn {
 	mut conn := unix.connect_stream(c.socket) or {
 		return error('contacting the engine on ${c.socket}: ${err.msg()}')
 	}
-	conn.set_read_timeout(io_timeout)
-	conn.set_write_timeout(io_timeout)
+	// Silence is not a failure: a command may say nothing for hours, and a
+	// slow pull, copy or removal may still complete. V would otherwise apply a
+	// default limit, which its 0.5.3 release ignored.
+	conn.set_read_timeout(net.infinite_timeout)
+	conn.set_write_timeout(net.infinite_timeout)
 	return conn
 }
 
@@ -271,7 +274,9 @@ fn (c &Client) do(request Request) !Response {
 	send(mut conn, request)!
 	mut reader := new_reader(mut conn)
 	status, headers := reader.read_head()!
-	payload := reader.read_body(headers)!
+	// These two never carry a body, whatever the headers say (RFC 9112, 6.3).
+	// Reading one would wait for the engine to close the connection.
+	payload := if status in [204, 304] { []u8{} } else { reader.read_body(headers)! }
 
 	if status >= 400 {
 		return api_error(status, payload)

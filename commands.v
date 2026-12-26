@@ -128,7 +128,7 @@ fn enter_action(mut app App, _args []string) !int {
 	}
 
 	cli := engine_cli(app.state.socket)
-	return os.system('ssh -t -- ${os.quoted_path(app.host)} ${cli} exec -it ${container} ${shell}')
+	return os.system_args(['ssh', '-t', '--', app.host, cli, 'exec', '-it', container, shell])
 }
 
 // list_action shows the containers drc manages on this host.
@@ -224,6 +224,10 @@ fn doctor_action(mut app App, _args []string) !int {
 	report_success('ssh client available')
 
 	engine_socket := tunnel.discover_socket(app.host) or {
+		if err is tunnel.NoEngineSocket {
+			report_success('ssh reaches the host')
+			return report_failure('engine socket found', err.msg(), 'on ${app.host}, run `systemctl --user enable --now podman.socket`, or start Docker')
+		}
 		return report_failure('ssh reaches the host', err.msg(), 'check `ssh ${app.host}` and your ~/.ssh/config')
 	}
 	report_success('ssh reaches the host')

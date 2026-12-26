@@ -93,10 +93,6 @@ fn (c &Client) stream_exec(id string, options ExecOptions) ! {
 		upgrade:      true
 	)!
 
-	// A command may stay silent for hours; the read timeout that guards the
-	// short API calls would otherwise cut its stream and pass for an end.
-	conn.set_read_timeout(net.infinite_timeout)
-
 	mut reader := new_reader(mut conn)
 	status, _ := reader.read_head()!
 	if status != 101 && status != 200 {
