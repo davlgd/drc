@@ -274,7 +274,9 @@ fn (c &Client) do(request Request) !Response {
 	send(mut conn, request)!
 	mut reader := new_reader(mut conn)
 	status, headers := reader.read_head()!
-	payload := reader.read_body(headers)!
+	// These two never carry a body, whatever the headers say (RFC 9112, 6.3).
+	// Reading one would wait for the engine to close the connection.
+	payload := if status in [204, 304] { []u8{} } else { reader.read_body(headers)! }
 
 	if status >= 400 {
 		return api_error(status, payload)
