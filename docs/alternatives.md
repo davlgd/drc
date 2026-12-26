@@ -82,7 +82,7 @@ And it is worth being explicit about **where it loses**:
 | Platforms | Unix only, and the host must be Linux | the Docker CLI runs anywhere |
 | Interactive use | `enter` shells out to `ssh -t`; it is not the point | Distrobox is far nicer to live in |
 | Orchestration | none: one container, no compose, no pods, no volumes | Compose, Kubernetes, Incus |
-| Maturity | version 0.1.0 | everything above is older than this file |
+| Maturity | version 0.1.1 | everything above is older than this file |
 
 Where it wins, it wins on the same three things throughout: nothing to install, arguments that arrive as written, and one SSH connection for a whole session rather than one per call.
 
