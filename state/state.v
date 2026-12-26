@@ -69,7 +69,7 @@ pub fn load(host string) !State {
 	socket := os.join_path(root, '${host}.sock')
 	if !os.exists(path) {
 		return State{
-			path: path
+			path:         path
 			local_socket: socket
 		}
 	}

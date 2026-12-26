@@ -53,7 +53,7 @@ mut:
 
 fn new_reader(mut conn unix.StreamConn) Reader {
 	return Reader{
-		conn: unsafe { conn }
+		conn:   unsafe { conn }
 		buffer: []u8{len: buffer_size}
 	}
 }
@@ -278,7 +278,7 @@ fn (c &Client) do(request Request) !Response {
 	}
 	return Response{
 		status: status
-		body: payload
+		body:   payload
 	}
 }
 

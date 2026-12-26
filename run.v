@@ -6,7 +6,7 @@ import state
 
 // Action is the body of a command, once the host is resolved and its state
 // loaded. Returning the exit code keeps `x` able to mirror the container's.
-type Action = fn(mut app App, args []string) !int
+type Action = fn (mut app App, args []string) !int
 
 // unbounded marks a command that takes any number of operands.
 const unbounded = -1
@@ -75,10 +75,10 @@ fn resolve_host(flag_value string) string {
 // since `execute_help` looks the `help` command up by name.
 fn help_command() Command {
 	return Command{
-		name: 'help'
-		usage: '[command]'
+		name:        'help'
+		usage:       '[command]'
 		description: 'print this text, or the help of one command'
-		execute: print_help
+		execute:     print_help
 	}
 }
 

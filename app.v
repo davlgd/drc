@@ -45,7 +45,7 @@ fn new_app(host string) !App {
 		return error('`${host}` is not a usable ssh host name')
 	}
 	return App{
-		host: host
+		host:  host
 		state: state.load(host)!
 	}
 }

@@ -30,10 +30,10 @@ pub:
 
 pub struct ExecRequest {
 	cmd           []string @[json: 'Cmd']
-	attach_stdin  bool @[json: 'AttachStdin']
-	attach_stdout bool @[json: 'AttachStdout']
-	attach_stderr bool @[json: 'AttachStderr']
-	tty           bool @[json: 'Tty']
+	attach_stdin  bool     @[json: 'AttachStdin']
+	attach_stdout bool     @[json: 'AttachStdout']
+	attach_stderr bool     @[json: 'AttachStderr']
+	tty           bool     @[json: 'Tty']
 }
 
 pub struct ExecCreated {
@@ -41,7 +41,7 @@ pub struct ExecCreated {
 }
 
 pub struct ExecInspect {
-	exit_code int @[json: 'ExitCode']
+	exit_code int  @[json: 'ExitCode']
 	running   bool @[json: 'Running']
 }
 
@@ -56,20 +56,20 @@ pub fn (c &Client) exec(container string, options ExecOptions) !int {
 
 fn (c &Client) create_exec(container string, options ExecOptions) !string {
 	body := json2.encode(ExecRequest{
-		cmd: options.cmd
-		attach_stdin: options.stdin != none
+		cmd:           options.cmd
+		attach_stdin:  options.stdin != none
 		attach_stdout: true
 		attach_stderr: true
-		tty: false
+		tty:           false
 	},
 		escape_unicode: true
 	)
 
 	response := c.do(
-		method: 'POST'
-		path: '/containers/${escape(container)}/exec'
+		method:       'POST'
+		path:         '/containers/${escape(container)}/exec'
 		content_type: 'application/json'
-		body: body.bytes()
+		body:         body.bytes()
 	) or {
 		return error('preparing command in ${container}: ${err.msg()}')
 	}
@@ -86,11 +86,11 @@ fn (c &Client) stream_exec(id string, options ExecOptions) ! {
 	}
 
 	send(mut conn,
-		method: 'POST'
-		path: '/exec/${escape(id)}/start'
+		method:       'POST'
+		path:         '/exec/${escape(id)}/start'
 		content_type: 'application/json'
-		body: '{"Detach":false,"Tty":false}'.bytes()
-		upgrade: true
+		body:         '{"Detach":false,"Tty":false}'.bytes()
+		upgrade:      true
 	)!
 
 	// A command may stay silent for hours; the read timeout that guards the

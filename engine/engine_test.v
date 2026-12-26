@@ -35,7 +35,7 @@ fn test_a_bare_name_gets_the_default_tag() {
 // destination.
 fn test_every_archive_entry_stays_under_the_destination() {
 	extractor := Extractor{
-		destination: '/tmp/dest'
+		destination:    '/tmp/dest'
 		into_directory: true
 	}
 	for name in ['../outside', 'a/../../outside', '/etc/passwd', 'a/b/../../../outside', './././x'] {
@@ -47,7 +47,7 @@ fn test_every_archive_entry_stays_under_the_destination() {
 
 fn test_ordinary_names_are_left_intact() {
 	extractor := Extractor{
-		destination: '/tmp/dest'
+		destination:    '/tmp/dest'
 		into_directory: true
 	}
 	// A name that merely starts with dots is not an escape.
@@ -60,7 +60,7 @@ fn test_a_single_file_ignores_the_entry_name() {
 	// Pulling one file names the destination itself, so the archive cannot
 	// choose where it goes.
 	extractor := Extractor{
-		destination: '/tmp/out.txt'
+		destination:    '/tmp/out.txt'
 		into_directory: false
 	}
 	assert extractor.resolve('../../anything') == '/tmp/out.txt'
@@ -82,14 +82,14 @@ fn test_published_ports_bind_to_the_host_loopback_only() {
 	// Binding to 0.0.0.0 on the host would put the container on its network;
 	// reaching it is the tunnel's job.
 	request := CreateRequest{
-		image: 'alpine'
-		exposed: {
+		image:       'alpine'
+		exposed:     {
 			'8080/tcp': EmptyObject{}
 		}
 		host_config: HostConfig{
 			port_bindings: {
 				'8080/tcp': [PortBinding{
-					host_ip: '127.0.0.1'
+					host_ip:   '127.0.0.1'
 					host_port: '8080'
 				}]
 			}

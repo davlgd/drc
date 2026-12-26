@@ -33,13 +33,13 @@ fn api_error(status int, body []u8) ApiError {
 	if decoded := json2.decode[ErrorBody](text) {
 		if decoded.message != '' {
 			return ApiError{
-				status: status
+				status:  status
 				message: decoded.message
 			}
 		}
 	}
 	return ApiError{
-		status: status
+		status:  status
 		message: if text == '' { 'HTTP ${status}' } else { text }
 	}
 }

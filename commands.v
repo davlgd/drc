@@ -68,7 +68,7 @@ fn (mut a App) exec(command []string) !int {
 	mut client := a.connect()!
 
 	return client.exec(container, engine.ExecOptions{
-		cmd: command
+		cmd:   command
 		stdin: redirected_stdin()
 	})
 }
