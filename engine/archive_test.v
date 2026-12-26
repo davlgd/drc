@@ -146,6 +146,10 @@ fn test_a_local_directory_may_hold_a_backslash() {
 		os.rmdir_all(root) or {}
 	}
 	directory := root + '/a\\b'
+	defer {
+		// V's path functions would look for `a/b`.
+		os.exec(['rm', '-r', directory])
+	}
 	assert os.exec(['mkdir', directory]).exit_code == 0
 	assert extract(archive_of([], 'file')!, directory + '/file') == ''
 	assert os.read_file(directory + '/file')! == 'payload'
@@ -328,6 +332,9 @@ fn test_a_file_that_refuses_to_be_replaced_receives_the_content() {
 	$if macos {
 		inode := os.stat(target)!.inode
 		assert os.exec(['chmod', '+a', 'everyone deny delete', target]).exit_code == 0
+		defer {
+			os.exec(['chmod', '-N', target])
+		}
 		assert extract(archive_of([], 'file')!, target) == ''
 		assert os.read_file(target)! == 'payload'
 		assert os.stat(target)!.inode == inode

@@ -164,6 +164,7 @@ fn test_looking_at_the_input_takes_nothing_from_it() {
 	mut failure := ''
 	new('/nonexistent').exec('container', stdin: input.read_fd) or { failure = err.msg() }
 	assert failure.starts_with('preparing command in container: '), failure
+	assert os.fd_is_pending(input.read_fd)
 	left, _ := os.fd_read(input.read_fd, 64)
 	assert left == 'line'
 }
