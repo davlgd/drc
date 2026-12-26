@@ -40,7 +40,7 @@ $ echo $?
 42
 ```
 
-drc keeps `1` for its own failures and `2` for a malformed command line, so those two values are the only ambiguity, and it is documented.
+drc keeps `1` for its own failures, wrong usage included, and `2` when it is run without a verb. With `x` and `sh`, `1` is therefore the only ambiguous value: either the command returned it, or drc failed and says why on stderr. A `2` always comes from the command.
 
 ## Nothing to provision
 

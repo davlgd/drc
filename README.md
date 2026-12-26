@@ -123,7 +123,7 @@ The port is bound to the host's **loopback interface only**, never to a public o
 
 ## Advanced
 
-- **Exit codes.** `x` and `sh` return the container command's own exit code, untouched. drc keeps `1` for its own errors and `2` for a missing command, so a script that needs to tell the two apart should not treat those two values as success.
+- **Exit codes.** `x` and `sh` return the container command's own exit code, untouched. drc keeps `1` for its own errors and `2` when it is run without a verb. After `x` or `sh`, a `1` may therefore come from either, and drc says why on stderr when it is its own.
 - **Several hosts.** State is per host, so `drc --host a up alpine` and `drc --host b up debian` coexist; each has its own tunnel and its own session container.
 - **Several containers on one host.** `up <distro> <name>` creates as many as you want; `ls` shows them and the one marked `(session)` is where commands go.
 - **Piping.** stdin is forwarded when it is redirected, so `cat script.sh | drc x sh` works, as does `drc x sh -c 'cat > /tmp/f' < local`.
