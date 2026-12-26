@@ -10,7 +10,6 @@ fn test_file_entry_has_a_valid_header() {
 	archive := writer.bytes()
 
 	assert archive.len == 4 * block_size // header, data, two closing blocks
-	
 
 	assert archive[..9].bytestr() == 'hello.txt'
 	assert archive[magic_offset..magic_offset + 5].bytestr() == 'ustar'
@@ -50,7 +49,6 @@ fn test_content_is_padded_to_a_whole_block() {
 	mut writer := new_writer()
 	writer.add_file('a', 0o644, []u8{len: block_size + 1})!
 	assert writer.bytes().len == 5 * block_size // header, two data, two closing
-	
 }
 
 fn test_long_paths_use_the_prefix_field() {

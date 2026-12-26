@@ -13,16 +13,16 @@ pub:
 
 pub struct ContainerSummary {
 	names  []string @[json: 'Names']
-	image  string @[json: 'Image']
-	status string @[json: 'Status']
+	image  string   @[json: 'Image']
+	status string   @[json: 'Status']
 }
 
 pub struct CreateRequest {
-	image       string @[json: 'Image']
-	cmd         []string @[json: 'Cmd']
-	hostname    string @[json: 'Hostname']
+	image       string                 @[json: 'Image']
+	cmd         []string               @[json: 'Cmd']
+	hostname    string                 @[json: 'Hostname']
 	exposed     map[string]EmptyObject @[json: 'ExposedPorts']
-	host_config HostConfig @[json: 'HostConfig']
+	host_config HostConfig             @[json: 'HostConfig']
 }
 
 // EmptyObject is the `{}` the API expects as the value of an exposed port.
@@ -74,16 +74,16 @@ pub fn (c &Client) create_container(name string, reference string, cmd []string,
 		key := '${port}/tcp'
 		exposed[key] = EmptyObject{}
 		bindings[key] = [PortBinding{
-			host_ip: '127.0.0.1'
+			host_ip:   '127.0.0.1'
 			host_port: '${port}'
 		}]
 	}
 
 	body := json2.encode(CreateRequest{
-		image: reference
-		cmd: cmd
-		hostname: name
-		exposed: exposed
+		image:       reference
+		cmd:         cmd
+		hostname:    name
+		exposed:     exposed
 		host_config: HostConfig{
 			port_bindings: bindings
 		}
@@ -91,10 +91,10 @@ pub fn (c &Client) create_container(name string, reference string, cmd []string,
 		escape_unicode: true
 	)
 	c.do(
-		method: 'POST'
-		path: '/containers/create?name=${escape(name)}'
+		method:       'POST'
+		path:         '/containers/create?name=${escape(name)}'
 		content_type: 'application/json'
-		body: body.bytes()
+		body:         body.bytes()
 	) or {
 		return error('creating ${name}: ${err.msg()}')
 	}
@@ -145,8 +145,8 @@ pub fn (c &Client) list_containers(prefix string) ![]Container {
 
 	summaries := json2.decode[[]ContainerSummary](response.body.bytestr())!
 	return summaries.map(Container{
-		name: if it.names.len > 0 { it.names[0].trim_left('/') } else { '?' }
-		image: it.image
+		name:   if it.names.len > 0 { it.names[0].trim_left('/') } else { '?' }
+		image:  it.image
 		status: it.status
 	}).filter(it.name.starts_with(prefix))
 }
