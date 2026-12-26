@@ -33,7 +33,7 @@ HOME=$DRC_HOME ./drc down
 rm -r "$DRC_HOME"
 ```
 
-Redirect standard input from `/dev/null` for `x` and `sh`: drc forwards it when it is not a terminal, and waits for it to close. Put a timeout on commands, since a wedged engine hangs drc.
+Redirect standard input from `/dev/null` for `x` and `sh`: drc forwards it when it is not a terminal, and a command that reads it waits for it to close. Put a timeout on commands, since a wedged engine hangs drc.
 
 ## Pull requests
 

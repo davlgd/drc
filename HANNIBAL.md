@@ -40,7 +40,7 @@ A change that breaks one of these is at least `medium`, and `high` when it happe
 ## Where to look closely
 
 - **Tunnel lifetime**: stale socket, dead forward, lost state file, two drc running at once. ssh must not inherit the output of drc, or `drc up alpine | tee log` never returns.
-- **`exec` streams**: input and output flow at the same time, and the input thread is joined before the connection closes. Writing everything before reading deadlocks.
+- **`exec` streams**: input and output flow at the same time, since writing everything before reading deadlocks. The input thread is never waited for, as the input may stay open after the command has finished, so it only uses its own copy of the descriptor.
 - **State**: the record of a host is written through a temporary file, and losing it must stay harmless. `status` and `down` work without opening a tunnel.
 - **Command line**: verbs go through `dispatch`, `x` and `sh` forward every flag to the container, and `--host` is refused where it would be silently misread.
 - **Errors**: they say what failed and, when possible, what to do. An `or {}` that hides a failure needs a comment saying why it is harmless.

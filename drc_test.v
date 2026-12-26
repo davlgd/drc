@@ -1,6 +1,7 @@
 module main
 
 import cli { Command }
+import os
 
 // These cover the pure decisions: what an image name expands to, what a
 // container ends up called, and the shape of the command tree.
@@ -157,4 +158,21 @@ fn test_the_rootful_docker_socket_is_flagged() {
 	// The rootless ones grant their owner's containers and nothing more.
 	assert !grants_host_root('/run/user/1000/docker.sock')
 	assert !grants_host_root('/run/user/1000/podman/podman.sock')
+}
+
+fn test_a_standard_input_that_cannot_be_read_is_not_forwarded() {
+	readable := os.open('/dev/null')!
+	writable := os.create('/dev/null')!
+	saved := os.fd_dup(0)
+	os.fd_dup2(readable.fd, 0)
+	redirected := redirected_stdin() or { -1 }
+	os.fd_dup2(writable.fd, 0)
+	write_only := redirected_stdin() or { -1 }
+	os.fd_close(0)
+	closed := redirected_stdin() or { -1 }
+	os.fd_dup2(saved, 0)
+	os.fd_close(saved)
+	assert redirected == 0
+	assert write_only == -1
+	assert closed == -1
 }
