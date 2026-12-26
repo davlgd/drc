@@ -27,25 +27,42 @@ const poll_interval = 50 * time.millisecond
 // than refused, which would bind a socket nobody can find.
 const max_socket_path = 104
 
+// socket_probe prints the first engine socket of the host it runs on.
+//
+// The candidates are tried in order of least privilege: a rootless socket
+// grants its owner's containers, where /var/run/docker.sock grants root on the
+// host. Finding none is not a failure, so that any other status than 0 means
+// that ssh or the remote shell failed. It holds no user input.
+const socket_probe = r'r="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"; for s in "$r/podman/podman.sock" "$r/docker.sock" /var/run/docker.sock; do [ -S "$s" ] && echo "$s" && exit 0; done; exit 0'
+
+// NoEngineSocket is the error of a host that ssh reaches, but where no
+// container engine listens.
+pub struct NoEngineSocket {
+	Error
+	host string
+}
+
+// msg says which sockets were looked for.
+pub fn (e NoEngineSocket) msg() string {
+	return 'no container engine socket on ${e.host}: expected a rootless Podman or Docker socket, or /var/run/docker.sock'
+}
+
 // discover_socket asks the remote host which container engine socket it has.
 // The answer is stable for a given host and worth caching.
 pub fn discover_socket(host string) !string {
-	// The candidates are tried in order of least privilege: a rootless socket
-	// grants its owner's containers, where /var/run/docker.sock grants root
-	// on the host. The first one that exists wins.
-	//
-	// No local shell is involved: the raw string reaches ssh as one argument,
-	// and the remote shell is the only one that evaluates it. It holds no user
-	// input.
-	probe := r'r="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"; for s in "$r/podman/podman.sock" "$r/docker.sock" /var/run/docker.sock; do [ -S "$s" ] && echo "$s" && exit 0; done'
-	result := os.exec([ssh_path()!, '--', host, probe])
+	// No local shell is involved: the probe reaches ssh as one argument, and
+	// the remote shell is the only one that evaluates it. `-n` keeps ssh from
+	// consuming the input meant for the command that follows.
+	result := os.exec([ssh_path()!, '-n', '--', host, socket_probe])
 	if result.exit_code != 0 {
 		return error('asking ${host} for its engine socket: ${result.output.trim_space()}')
 	}
 
 	socket := result.output.trim_space()
 	if socket == '' {
-		return error('no container engine socket on ${host}: expected a rootless Podman or Docker socket, or /var/run/docker.sock')
+		return NoEngineSocket{
+			host: host
+		}
 	}
 	return socket
 }
