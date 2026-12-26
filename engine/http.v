@@ -9,6 +9,7 @@
 // which is why it speaks HTTP directly rather than pulling in a full SDK.
 module engine
 
+import io
 import net.unix
 import strconv
 import time
@@ -17,11 +18,9 @@ import time
 // Asking for it explicitly keeps the client working against newer engines.
 const api_version = 'v1.41'
 
-// io_timeout is set on the socket, but vlib only consults it when a read
-// would block on a non-blocking socket, which drc does not ask for. It is
-// kept because it costs nothing and becomes effective the day the module is
-// built with `-d net_nonblocking_sockets`; until then a wedged engine will
-// hang drc, and `drc down` is the way out.
+// io_timeout bounds how long the engine may stay silent. Reads honour it only
+// when drc is built with a V newer than the 0.5.3 release: with that release,
+// a wedged engine hangs drc, and `drc down` is the way out.
 const io_timeout = 60 * time.second
 
 // buffer_size is the socket read granularity.
@@ -58,6 +57,13 @@ fn new_reader(mut conn unix.StreamConn) Reader {
 	}
 }
 
+// is_end_of_stream reports whether a read failed because the peer closed
+// cleanly. V 0.5.3 says so with the message `none`, later versions with
+// `io.Eof`.
+fn is_end_of_stream(err IError) bool {
+	return err is io.Eof || err.msg() == 'none'
+}
+
 // fill tops the buffer up, reporting false once the peer has closed.
 fn (mut r Reader) fill() !bool {
 	if r.start < r.end {
@@ -69,10 +75,9 @@ fn (mut r Reader) fill() !bool {
 
 	count := r.conn.read(mut r.buffer) or {
 		r.drained = true
-		// A peer that closed cleanly raises `none`; anything else is a real
-		// failure, and treating it as an end of stream would present a
+		// Treating a real failure as an end of stream would present a
 		// truncated answer as a complete one.
-		if err.msg() != 'none' {
+		if !is_end_of_stream(err) {
 			return error('reading from the engine: ${err.msg()}')
 		}
 		return false
