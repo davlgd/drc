@@ -373,6 +373,9 @@ fn answer(root string, request string) (int, string) {
 		// Ends after this many looks.
 		is_running = left.int() > 0
 		os.write_file(os.join_path(root, 'lasts'), (left.int() - 1).str()) or {}
+		if !is_running {
+			os.write_file(file, 'exited ${content.all_after(' ')}') or {}
+		}
 	}
 	if os.exists(os.join_path(root, 'slow')) {
 		// What it tells is old when it arrives.
@@ -1380,6 +1383,7 @@ fn test_up_says_that_the_command_of_the_image_has_ended() {
 			assert message.contains('stopped at once: its command ended with exit code 3'), message
 			assert message.contains('docker logs drc-a'), message
 			assert state.load('myhost')!.container == 'drc-before'
+			assert host.open() == []
 			// The user may want to know why.
 			assert os.exists(os.join_path(host.root, 'containers', 'drc-a'))
 		})!

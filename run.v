@@ -23,14 +23,7 @@ fn dispatch(cmd Command, min int, max int, action Action) {
 	// also has one operand too many, and saying so would hide the real
 	// mistake.
 	if misplaced := misplaced_flag(cmd) {
-		value := if flag := global_flag(misplaced) {
-			' ${flag.placeholder}'
-		} else if misplaced in ['--publish', '-p'] {
-			' <port>'
-		} else {
-			''
-		}
-		fail(error('${misplaced} must come before the operands, as in `${cmd.full_name()} ${misplaced}${value} ${cmd.usage}`'))
+		fail(error(misplaced_message(cmd.full_name(), cmd.usage, misplaced)))
 	}
 	if cmd.args.len < min || (max != unbounded && cmd.args.len > max) {
 		fail(error('usage: ${cmd.full_name()} ${cmd.usage}'))
@@ -112,6 +105,18 @@ fn misplaced_flag(cmd Command) ?string {
 		}
 	}
 	return none
+}
+
+// misplaced_message shows where a misplaced flag goes, with the value that it needs.
+fn misplaced_message(verb string, usage string, misplaced string) string {
+	value := if flag := global_flag(misplaced) {
+		' ${flag.placeholder}'
+	} else if misplaced in ['--publish', '-p'] {
+		' <port>'
+	} else {
+		''
+	}
+	return '${misplaced} must come before the operands, as in `${verb} ${misplaced}${value} ${usage}`'
 }
 
 // switches returns the flags of a verb that take no value.

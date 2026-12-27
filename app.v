@@ -354,6 +354,10 @@ fn managed_name(name string) !string {
 	if name == '' || name == name_prefix {
 		return error('a container name is required')
 	}
+	// The engine would take `drc---keep_cmd`, but nobody means it.
+	if name.starts_with('-') {
+		return error('container name `${name}` starts with a dash: an option must be one that drc knows, before the operands')
+	}
 	full := if name.starts_with(name_prefix) { name } else { name_prefix + name }
 	if !is_safe_name(full) {
 		return error('container name `${name}` may only hold letters, digits, dot, dash and underscore')

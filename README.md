@@ -163,7 +163,7 @@ PONG
 
 `localhost:6380` then leads to the server. `x`, `sh` and `cp` work as usual, and `up redis` starts the service again after a stop, with or without the option.
 
-The container lasts as long as its command. `up` watches it for a second and fails if it ends meanwhile, without moving the session. That is what happens with a distribution such as `debian`, whose command is a shell. The choice is made when the container is created: `up --keep-cmd` refuses one that exists with another command than its image.
+The container lasts as long as its command. `up` watches it for a second and fails if it ends meanwhile, without moving the session. That is what happens with a distribution such as `debian`, whose command is a shell. The container is kept, so that you can read its logs: remove it by its name, as in `drc rm debian`, before running `up` again without the option. The choice is made when the container is created: `up --keep-cmd` refuses one that exists with another command than its image.
 
 The image has to start without any setting, since drc has no option for environment variables: `postgres`, for example, ends at once because it wants a password.
 

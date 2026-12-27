@@ -212,6 +212,16 @@ fn test_a_flag_after_the_operands_is_not_a_name() {
 	up := drc_command().commands.filter(it.name == 'up')[0]
 	assert misplaced_flag(Command{ ...up, args: ['alpine', '-p'] })? == '-p'
 	assert misplaced_flag(Command{ ...up, args: ['alpine', 'keep-cmd'] }) == none
+
+	for flag, example in {
+		'--keep-cmd':  '--keep-cmd <distro>'
+		'--publish':   '--publish <port> <distro>'
+		'-p':          '-p <port> <distro>'
+		'--host':      '--host <ssh-host> <distro>'
+		'--container': '--container <name> <distro>'
+	} {
+		assert misplaced_message('drc up', up.usage, flag).contains('`drc up ${example}'), flag
+	}
 }
 
 fn test_a_mistyped_mapping_is_not_cut() {
@@ -365,7 +375,9 @@ fn test_a_supplied_name_is_brought_under_the_prefix() {
 }
 
 fn test_names_that_a_shell_would_interpret_are_refused() {
-	for hostile in ['a;id', 'a b', 'a\$(id)', 'a|b', '"q"', '', 'drc-'] {
+	// The last ones are mistyped flags, or flags that the verb does not have.
+	for hostile in ['a;id', 'a b', 'a\$(id)', 'a|b', '"q"', '', 'drc-', '--keep_cmd', '-p8080',
+		'-'] {
 		managed_name(hostile) or { continue }
 		assert false, 'container name ${hostile} should have been refused'
 	}
