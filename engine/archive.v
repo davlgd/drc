@@ -34,7 +34,13 @@ fn pack(local_path string) !([]u8, int) {
 	// Checked first: `os.exists` follows links, and a dangling one would be
 	// reported as missing.
 	if os.is_link(local_path) {
-		return error('nothing to copy: ${local_path} is a symlink, and symlinks are skipped')
+		// With a trailing slash, the path is the directory itself.
+		hint := if os.is_dir(local_path) {
+			' (to copy the directory it leads to, write ${local_path}/)'
+		} else {
+			''
+		}
+		return error('nothing to copy: ${local_path} is a symlink, and symlinks are skipped${hint}')
 	}
 	if !os.exists(local_path) {
 		return error('${local_path} does not exist')

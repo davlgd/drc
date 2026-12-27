@@ -527,13 +527,26 @@ fn test_a_lone_symlink_is_not_packed() {
 		os.rmdir_all(root) or {}
 	}
 	link := os.join_path(root, 'link')
-	for target in ['dest', 'missing'] {
+	os.write_file(os.join_path(root, 'dest', 'file'), 'payload')!
+	for target, hint in {
+		'missing':   ''
+		'dest/file': ''
+		'dest':      ' (to copy the directory it leads to, write ${link}/)'
+	} {
 		os.symlink(target, link)!
 		mut failure := ''
 		pack(link) or { failure = err.msg() }
-		assert failure == 'nothing to copy: ${link} is a symlink, and symlinks are skipped', target
+		assert failure == 'nothing to copy: ${link} is a symlink, and symlinks are skipped${hint}'
 		os.rm(link)!
 	}
+
+	os.symlink('dest', link)!
+	archive, skipped := pack('${link}/')!
+	assert skipped == 0
+	copied := os.join_path(root, 'copied')
+	os.mkdir(copied)!
+	assert extract(archive, copied) == ''
+	assert os.read_file(os.join_path(copied, 'link', 'file'))! == 'payload'
 }
 
 fn test_the_symlinks_of_a_directory_are_counted() {
