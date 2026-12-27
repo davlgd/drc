@@ -80,27 +80,49 @@ $ drc rm                          # done
 
 | Command | What it does |
 | --- | --- |
-| `up <distro> [name]` | create or restart the session container |
+| `up <distro> [name]` | create or restart a container, which becomes the session one |
 | `x <command>...` | run a command in it, arguments passed verbatim |
 | `sh '<line>'` | run one quoted shell line in it (pipes, redirections) |
 | `cp <src> <dst>` | copy a file or directory; `:` marks the container side |
 | `enter` | open an interactive shell |
 | `ls` | list the containers drc manages |
-| `status` | show the tunnel, the session container and its published ports |
-| `rm [name]` | remove a container (the session one by default) |
+| `status` | show the tunnel, the session container and its published ports, and the selected container |
+| `rm [name]` | remove a container (by default the selected one, or else the session one) |
 | `down` | close the SSH tunnels to the host, keeping containers |
 | `doctor` | check the host and explain what to fix |
 | `help`, `version` | print the help text, or the version |
 
 Short distribution names are expanded for you: `alpine`, `debian`, `ubuntu`, `fedora`, `rockylinux` and any other Docker Hub official image work by name. `arch`, `leap` and `tumbleweed` are spelled out to their real image names, and a full reference such as `ghcr.io/owner/image:tag` is taken as given.
 
-`up` names the container after the image's last segment, prefixed with `drc-`. Pass `[name]` when you want several containers from the same image. Reusing a name with a different image is refused rather than silently handing you the old container.
+`up` names the container after the image's last segment, prefixed with `drc-`, unless you [selected one](#choosing-the-container). Pass `[name]` when you want several containers from the same image. Reusing a name with a different image is refused rather than silently handing you the old container.
 
 ### Choosing the host
 
-In order of precedence: `--host <ssh-host>` (also `-H`, or `--host=<host>`) for one invocation, `DRC_HOST` for one shell, or the host remembered by the last `up`. An empty `DRC_HOST` counts as unset, whereas an empty `--host` is refused.
+In order of precedence: `--host <ssh-host>` (also `-H`, or `--host=<host>`) for one invocation, `DRC_HOST` for one shell, or the remembered host: the one of the last `up`, unless that one had a [selected container](#choosing-the-container) and a host was already remembered. An empty `DRC_HOST` counts as unset, whereas an empty `--host` is refused.
 
 The flag comes before the operands, and may sit either side of the verb. The two exceptions are `x` (also spelled `exec`) and `sh`: they forward every argument to the container, `--host` included, so there it has to come before the verb.
+
+### Choosing the container
+
+Commands go to the session container, which is the one of the last `up` that did not select another. Every shell, script and agent that uses the same host shares that session, so an `up` in one of them moves it for all. `up` says so on stderr when it does: `drc: session moved from drc-alpine to drc-debian`.
+
+To work in another container, or to be sure that nobody changes yours, select it with `--container <name>` for one invocation, or with `DRC_CONTAINER` for one shell:
+
+```console
+$ drc --container gnu up debian           # creates drc-gnu, the session stays where it is
+$ drc --container gnu x cat /etc/os-release
+
+$ export DRC_CONTAINER=gnu                # or once for the whole shell
+$ drc x cat /etc/os-release
+$ drc rm                                  # removes drc-gnu
+```
+
+- The flag wins over the variable, which wins over the session. An empty `DRC_CONTAINER` counts as unset, whereas an empty `--container` is refused.
+- `--container` goes where `--host` goes: before the operands, and before the verb with `x` and `sh`.
+- With a selected container, `up` changes nothing the others rely on: neither the session, nor the remembered host unless there is none.
+- It does not take `--publish` either: changing the published ports reopens the tunnel, which would interrupt what the others are running.
+- `down` and `doctor` act on the whole host. They refuse `--container`, and a valid `DRC_CONTAINER` has no effect on them. An invalid one is refused, as with every other command.
+- `up` and `rm` still take a name as an operand. It wins over `DRC_CONTAINER`, and is refused if it contradicts `--container`.
 
 ## Testing a web server in the container
 
@@ -125,7 +147,7 @@ The port is bound to the host's **loopback interface only**, never to a public o
 
 - **Exit codes.** `x` and `sh` return the container command's own exit code, untouched. drc keeps `1` for its own errors and `2` when it is run without a verb. After `x` or `sh`, a `1` may therefore come from either, and drc says why on stderr when it is its own.
 - **Several hosts.** State is per host, so `drc --host a up alpine` and `drc --host b up debian` coexist; each has its own tunnel and its own session container.
-- **Several containers on one host.** `up <distro> <name>` creates as many as you want; `ls` shows them and the one marked `(session)` is where commands go.
+- **Several containers on one host.** `up <distro> <name>` creates as many as you want; `ls` shows them, and commands go to the one marked `(session)`, unless you [select another](#choosing-the-container).
 - **Piping.** stdin is forwarded when it is redirected, so `cat script.sh | drc x sh` works, as does `drc x sh -c 'cat > /tmp/f' < local`.
 
 ## Documentation

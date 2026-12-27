@@ -1,6 +1,7 @@
 module main
 
 import engine
+import os
 import state
 import tunnel
 
@@ -31,6 +32,7 @@ struct App {
 mut:
 	published_ports []int
 	host            string
+	selection       Selection
 	state           state.State
 	client          ?engine.Client
 }
@@ -78,18 +80,30 @@ fn (mut a App) connect() !engine.Client {
 	return client
 }
 
+// open_tunnel opens a tunnel in place of the one this drc knows.
 fn (mut a App) open_tunnel() ! {
-	if a.state.pid != 0 && tunnel.is_ours(a.state.pid, a.host, a.state.local_socket()) {
-		tunnel.close(a.state.pid)
+	known := a.state.pid
+	turn := a.state.acquire(a.host)!
+	defer {
+		turn.release()
+	}
+	recorded := state.load(a.host)!
+	is_alive := tunnel.alive(recorded.local_socket(), recorded.pid)
+	if opened_by_another(known, recorded.pid, is_alive) {
+		a.state = recorded
+		return
+	}
+	if recorded.pid != 0 && tunnel.is_ours(recorded.pid, a.host, recorded.local_socket()) {
+		tunnel.close(recorded.pid)
 	}
 
-	if a.state.socket == '' {
-		a.state.socket = tunnel.discover_socket(a.host)!
+	socket := if a.state.socket == '' {
+		tunnel.discover_socket(a.host)!
+	} else {
+		a.state.socket
 	}
-
-	pid := tunnel.open(a.host, a.state.local_socket(), a.state.socket, a.state.ports)!
-	a.state.pid = pid
-	a.state.save() or {
+	pid := tunnel.open(a.host, recorded.local_socket(), socket, recorded.ports)!
+	a.record_tunnel(pid, socket) or {
 		// The tunnel is open but nothing records it; closing it now is better
 		// than leaving one nobody can name.
 		tunnel.close(pid)
@@ -97,9 +111,43 @@ fn (mut a App) open_tunnel() ! {
 	}
 }
 
+// opened_by_another tells whether the recorded tunnel can be used instead of
+// opening one. Not when it is the one already known: this drc replaces it because
+// its engine does not answer, even though ssh still runs.
+fn opened_by_another(known int, recorded int, is_alive bool) bool {
+	return recorded != known && is_alive
+}
+
+// record_tunnel is called with the lock held, so the recorded ports are still
+// those the tunnel was opened with.
+fn (mut a App) record_tunnel(pid int, socket string) ! {
+	a.reload()!
+	a.state.pid = pid
+	a.state.socket = socket
+	a.state.save()!
+}
+
+// reload reads the state again. It is called right before changing it, because
+// another drc may have done so meanwhile: pulling an image takes long enough
+// for the session to move, and writing back what was read at the start would
+// silently move it again. The lock keeps the others from writing in between.
+fn (mut a App) reload() ! {
+	a.state = state.load(a.host)!
+}
+
 // reopen_with_ports records a new set of published ports and drops the
 // tunnel, so the next connection forwards them.
 fn (mut a App) reopen_with_ports(ports []int) ! {
+	turn := a.state.acquire(a.host)!
+	defer {
+		turn.release()
+	}
+	a.reload()!
+	if a.state.ports == ports {
+		// Another drc has made the same change meanwhile. Closing its tunnel
+		// would interrupt it for nothing.
+		return
+	}
 	if a.state.pid != 0 && tunnel.is_ours(a.state.pid, a.host, a.state.local_socket()) {
 		tunnel.close(a.state.pid)
 	}
@@ -109,8 +157,88 @@ fn (mut a App) reopen_with_ports(ports []int) ! {
 	a.state.save()!
 }
 
-// session_container returns the container commands are sent to.
-fn (a &App) session_container() !string {
+// restore_ports puts back the ports that were there before `failed` ones, with
+// which no tunnel could be opened. Every later command would fail on them. What
+// another drc has recorded since is left alone.
+fn (mut a App) restore_ports(failed []int, previous []int) ! {
+	turn := a.state.acquire(a.host)!
+	defer {
+		turn.release()
+	}
+	a.reload()!
+	if a.state.pid == 0 && a.state.ports == failed {
+		a.state.ports = previous
+		a.state.save()!
+	}
+}
+
+// forget_tunnel records that the tunnel held by this process is closed. It does
+// not take the lock: `down` has to be able to close a tunnel on which another
+// drc is stuck, and has nothing to say about one opened since.
+fn (mut a App) forget_tunnel(pid int) ! {
+	a.reload()!
+	if pid != 0 && a.state.pid == pid {
+		a.state.pid = 0
+		a.state.save()!
+	}
+}
+
+// remember_host makes the host the default one, unless a container is selected:
+// other clients may rely on the default. Without any, there is nothing to
+// protect.
+fn (a &App) remember_host() ! {
+	if a.selection.name == '' || state.current_host() == '' {
+		state.set_current_host(a.host)!
+	}
+}
+
+// move_session makes a container the session one, unless a container is
+// selected. It returns the one that was.
+//
+// The recorded ports are those of the tunnel, which another drc may have
+// replaced since this one asked for its own.
+fn (mut a App) move_session(name string, ports []int) !string {
+	if a.selection.name != '' {
+		return a.state.container
+	}
+	turn := a.state.acquire(a.host)!
+	defer {
+		turn.release()
+	}
+	a.reload()!
+	previous := a.state.container
+	if a.state.ports != ports {
+		return error('another drc has changed the ports published from ${a.host} meanwhile: run the same command again')
+	}
+	a.state.container = name
+	a.state.save()!
+	return previous
+}
+
+// forget_container clears the session when it is the container given.
+fn (mut a App) forget_container(name string) ! {
+	a.reload()!
+	if a.state.container != name {
+		// Nothing to write, so no reason to wait for another drc.
+		return
+	}
+	turn := a.state.acquire(a.host)!
+	defer {
+		turn.release()
+	}
+	a.reload()!
+	if a.state.container == name {
+		a.state.container = ''
+		a.state.save()!
+	}
+}
+
+// target_container returns the container commands are sent to: the one selected
+// for this invocation or this shell, or else the session one.
+fn (a &App) target_container() !string {
+	if a.selection.name != '' {
+		return a.selection.name
+	}
 	if a.state.container == '' {
 		return error('no session container on ${a.host}: run `drc up <distro>` first')
 	}
@@ -120,6 +248,73 @@ fn (a &App) session_container() !string {
 		return error('the session container recorded for ${a.host}, `${a.state.container}`, is not one drc manages')
 	}
 	return a.state.container
+}
+
+// container_flag and container_variable are the two ways to select a container.
+const container_flag = '--container'
+const container_variable = 'DRC_CONTAINER'
+
+// Selection is a container chosen without going through the session, which
+// every client of the host shares. Both fields are empty when there is none.
+struct Selection {
+	name   string
+	origin string
+}
+
+// select_container applies the same precedence as for the host: explicit flag,
+// then environment. An empty variable counts as unset.
+fn select_container(flag_value string) !Selection {
+	origin, value := if flag_value != '' {
+		container_flag, flag_value
+	} else {
+		container_variable, os.getenv(container_variable)
+	}
+	if value == '' {
+		return Selection{}
+	}
+	name := managed_name(value) or { return error('${origin}: ${err.msg()}') }
+	return Selection{
+		name:   name
+		origin: origin
+	}
+}
+
+// named returns the container that `up` or `rm` act on, given what is left of
+// their operands, or an empty string when nothing names one. The operand is more
+// precise than a variable set for the whole shell, but contradicts a flag of the
+// same command. An empty one is refused rather than taken for none: that is what
+// an unset variable leaves, and `rm` would remove another container.
+fn (s Selection) named(operands []string) !string {
+	if operands.len == 0 {
+		return s.name
+	}
+	name := managed_name(operands[0])!
+	if s.origin == container_flag && s.name != name {
+		return error('${container_flag} says ${s.name} and the operand says ${name}: keep only one')
+	}
+	return name
+}
+
+// check_verb_use refuses the flag for the verbs that act on the whole host. `down`
+// would interrupt every container while seeming to stop one. The variable is
+// accepted, since it is set for a whole shell.
+fn (s Selection) check_verb_use(verb string) ! {
+	if s.origin == container_flag && verb in ['down', 'doctor'] {
+		return error('`${verb}` acts on the whole host and takes no ${container_flag}')
+	}
+}
+
+// changes_ports tells whether an `up` that publishes these ports has to replace
+// the tunnel, given those it forwards. It never does with a selected container:
+// that would interrupt what the others are running.
+fn (s Selection) changes_ports(published []int, forwarded []int) !bool {
+	if s.name == '' {
+		return published != forwarded
+	}
+	if published.len > 0 {
+		return error('--publish reopens the tunnel that every client of the host shares, so it does not work with a container selected by ${s.origin}')
+	}
+	return false
 }
 
 // is_safe_host keeps host names to what ssh reads as a destination and what

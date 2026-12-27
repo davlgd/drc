@@ -57,6 +57,20 @@ jobs:
           }
           refused 'unknown command `delete`' delete down
           refused 'not an empty value' --host '' down
+          refused 'not an empty value' --container '' down
+          refused 'before the verb' x --container gnu ls
+          refused 'before the verb' x --host myhost ls
+          refused '--container: ' --container 'a;b' down
+          refused 'is not a usable ssh host name' --host 'a/b' down
+          refused 'takes no --container' --container gnu down
+          DRC_CONTAINER='a;b' refused 'DRC_CONTAINER: ' down
+
+      # `status` works without a host to reach. Nothing else here would notice a
+      # selection that is read and then dropped.
+      - name: Selection
+        run: |
+          ./drc --host myhost --container gnu status | grep -F 'drc-gnu (--container)'
+          DRC_CONTAINER=gnu ./drc --host myhost status | grep -F 'drc-gnu (DRC_CONTAINER)'
 
   # The oldest V the documentation promises. Its formatter and vet may disagree
   # with the latest ones, so only what a user needs is checked.

@@ -44,7 +44,9 @@ The forwards are ssh arguments, which is why changing the set reopens the tunnel
 
 - `<host>.json` — the ssh process id, the engine socket path discovered on that host, the session container, and the ports it publishes.
 - `<host>.sock` — the forwarded socket, mode 0600.
-- `current-host` — the host the last `up` targeted, so `ls` works in a shell that never set `DRC_HOST`; delete it to forget.
+- `current-host` — the host of the last `up`, unless that one had a selected container and a host was already there, so `ls` works in a shell that never set `DRC_HOST`; delete it to forget.
+
+The session is shared by everything that uses the host, so it is only a default: `--container` and `DRC_CONTAINER` take precedence, and an `up` that uses them does not move it. Several drc may run at once, so they take turns to open the tunnel and to change the record, with a lock on `<host>.json.lock`, and read the record again once they have it. When several start together, the first opens the tunnel and the others use it. They wait for up to a minute, and say so on stderr after two seconds. `down` does not wait, so that it can close a tunnel on which another drc is stuck. It does not end the ssh call that looks for the engine socket: a drc blocked there has to be interrupted.
 
 Deleting the directory costs you nothing: `up` rebuilds everything. Run `drc down` first, though, or the tunnels it recorded become unnameable — `down` sweeps the process table for them, but only while it knows which host to look for.
 

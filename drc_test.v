@@ -1,8 +1,10 @@
 module main
 
 import cli { Command }
+import net.unix
 import os
 import state
+import time
 import v.vmod
 
 // These cover the pure decisions: what an image name expands to, what a
@@ -46,6 +48,10 @@ fn test_a_forgotten_host_value_is_caught_before_parsing() {
 	// `drc --host ls` would otherwise take `ls` for a host name and print
 	// the help screen with no explanation.
 	forgotten := [
+		['--container', 'ls'],
+		['--container', 'x', 'ls'],
+		['--container', '--host', 'myhost', 'ls'],
+		['--host', 'myhost', '--container'],
 		['--host', 'ls'],
 		['-H', 'up', 'alpine'],
 		['--host', 'exec', 'ls'],
@@ -55,7 +61,7 @@ fn test_a_forgotten_host_value_is_caught_before_parsing() {
 		['--host'],
 	]
 	for arguments in forgotten {
-		check_host_argument(arguments) or { continue }
+		check_global_flags(arguments) or { continue }
 		assert false, '${arguments} should have been refused'
 	}
 }
@@ -63,11 +69,12 @@ fn test_a_forgotten_host_value_is_caught_before_parsing() {
 fn test_an_empty_host_does_not_fall_back_to_another_one() {
 	// `drc --host "$HOST" rm` with HOST unset would otherwise remove a
 	// container on the host used last.
-	for flag in [['--host', ''], ['-H', ''], ['--host='], ['-H=']] {
+	for flag in [['--host', ''], ['-H', ''], ['--host='], ['-H='], ['--container', ''],
+		['--container=']] {
 		for verb in ['rm', 'x'] {
 			mut arguments := flag.clone()
 			arguments << verb
-			check_host_argument(arguments) or {
+			check_global_flags(arguments) or {
 				assert err.msg().contains('empty')
 				continue
 			}
@@ -75,34 +82,37 @@ fn test_an_empty_host_does_not_fall_back_to_another_one() {
 		}
 		mut arguments := ['rm']
 		arguments << flag
-		check_host_argument(arguments) or { continue }
+		check_global_flags(arguments) or { continue }
 		assert false, '${arguments} should have been refused'
 	}
 }
 
 fn test_a_host_named_like_a_verb_can_be_attached() {
 	mut message := ''
-	check_host_argument(['--host', 'exec', 'ls']) or { message = err.msg() }
+	check_global_flags(['--host', 'exec', 'ls']) or { message = err.msg() }
 	assert message.contains('write --host=exec')
-	check_host_argument(['--host=exec', 'ls'])!
-	check_host_argument(['-H=exec', 'ls'])!
+	check_global_flags(['--host=exec', 'ls'])!
+	check_global_flags(['--container', 'exec', 'ls']) or { message = err.msg() }
+	assert message.contains('write --container=exec')
+	check_global_flags(['--container=exec', 'ls'])!
+	check_global_flags(['-H=exec', 'ls'])!
 }
 
 fn test_an_operand_named_like_a_verb_is_not_the_verb() {
-	// `misplaced_host_flag` has the right message for these.
+	// `misplaced_flag` has the right message for these.
 	for name in ['x', 'exec', 'sh'] {
-		check_host_argument(['rm', name, '--host', 'myhost'])!
-		check_host_argument(['up', 'alpine', name, '--host=myhost'])!
+		check_global_flags(['rm', name, '--host', 'myhost'])!
+		check_global_flags(['up', 'alpine', name, '--host=myhost'])!
 		// Nor when the verb is mistyped, which `check_verb` reports.
-		check_host_argument(['remove', name, '--host', 'myhost'])!
-		check_host_argument(['--host', 'myhost', 'remove', name, '--host', 'myhost'])!
+		check_global_flags(['remove', name, '--host', 'myhost'])!
+		check_global_flags(['--host', 'myhost', 'remove', name, '--host', 'myhost'])!
 	}
 }
 
 fn test_an_unknown_verb_does_not_run_the_next_known_one() {
 	// `cli` alone would remove the session container for `drc delete rm`.
 	for arguments in [['delete', 'rm'], ['remove', 'x', 'ls'], ['--host', 'myhost', 'delete', 'rm'],
-		['--host=myhost', 'delete', 'rm'], ['', 'rm']] {
+		['--host=myhost', 'delete', 'rm'], ['--container', 'gnu', 'delete', 'rm'], ['', 'rm']] {
 		mut message := ''
 		check_verb(arguments) or { message = err.msg() }
 		assert message.contains('unknown command'), '${arguments} should have been refused'
@@ -154,6 +164,7 @@ fn test_every_known_verb_is_accepted() {
 		check_verb([verb])!
 		check_verb(['--host', 'myhost', verb, 'operand'])!
 		check_verb(['-H=myhost', verb])!
+		check_verb(['--container', 'gnu', '--host', 'myhost', verb])!
 	}
 	// No verb at all gets the help screen.
 	for arguments in [[]string{}, ['--help'], ['--version'], ['--host', 'myhost']] {
@@ -164,27 +175,28 @@ fn test_every_known_verb_is_accepted() {
 fn test_arguments_meant_for_the_container_are_left_alone() {
 	// Everything after `x` belongs to the container, --host included.
 	for verb in ['x', 'exec', 'sh'] {
-		check_host_argument([verb, 'echo', '--host'])!
-		check_host_argument([verb, 'echo', '--host', '-v'])!
-		check_host_argument([verb, 'echo', '--host=other'])!
-		check_host_argument(['--host', 'myhost', verb, 'echo'])!
+		check_global_flags([verb, 'echo', '--host'])!
+		check_global_flags([verb, 'echo', '--host', '-v'])!
+		check_global_flags([verb, 'echo', '--host=other'])!
+		check_global_flags(['--host', 'myhost', verb, 'echo'])!
 	}
-	check_host_argument(['--host', 'myhost', 'up', 'alpine'])!
+	check_global_flags(['--host', 'myhost', 'up', 'alpine'])!
 	// `sh` has no alias, which does not make an empty argument one.
-	check_host_argument(['', '--host', 'myhost'])!
+	check_global_flags(['', '--host', 'myhost'])!
 	// An empty operand of the command is no concern of the flag.
-	check_host_argument(['x', 'echo', '--host', ''])!
+	check_global_flags(['x', 'echo', '--host', ''])!
 }
 
 fn test_a_host_flag_right_after_a_pass_through_verb_is_refused() {
 	// `drc x --host myhost echo hi` cannot work: x hands every argument to
 	// the container, so `--host` would be run as a command in there.
 	for verb in ['x', 'exec', 'sh'] {
-		for flag in [['--host', 'myhost'], ['-H', 'myhost'], ['--host=myhost'], ['-H=myhost']] {
+		for flag in [['--host', 'myhost'], ['-H', 'myhost'], ['--host=myhost'], ['-H=myhost'],
+			['--container', 'gnu'], ['--container=gnu']] {
 			mut arguments := [verb]
 			arguments << flag
 			arguments << 'echo'
-			check_host_argument(arguments) or {
+			check_global_flags(arguments) or {
 				assert err.msg().contains('before the verb')
 				continue
 			}
@@ -192,7 +204,7 @@ fn test_a_host_flag_right_after_a_pass_through_verb_is_refused() {
 		}
 		// The value of a first flag is not the verb.
 		mut message := ''
-		check_host_argument(['--host', 'myhost', verb, '--host', 'other']) or { message = err.msg() }
+		check_global_flags(['--host', 'myhost', verb, '--host', 'other']) or { message = err.msg() }
 		assert message.contains('before the verb')
 	}
 }
@@ -221,17 +233,17 @@ fn test_names_that_a_shell_would_interpret_are_refused() {
 fn test_a_trailing_host_flag_is_detected() {
 	// `drc up alpine --host myhost`: cli stops reading flags at the first
 	// operand, so this one would be taken for a container name.
-	for spelling in ['--host', '-H', '--host=myhost', '-H=myhost'] {
-		flag := misplaced_host_flag(Command{ args: ['alpine', spelling, 'myhost'] }) or {
+	for spelling in ['--host', '-H', '--host=myhost', '-H=myhost', '--container', '--container=gnu'] {
+		flag := misplaced_flag(Command{ args: ['alpine', spelling, 'myhost'] }) or {
 			assert false, '${spelling} should have been detected'
 			return
 		}
-		assert flag == '--host' || flag == '-H'
+		assert flag == spelling.all_before('=')
 	}
 }
 
 fn test_ordinary_operands_are_not_mistaken_for_the_flag() {
-	if flag := misplaced_host_flag(Command{ args: ['alpine', 'scratch'] }) {
+	if flag := misplaced_flag(Command{ args: ['alpine', 'scratch'] }) {
 		assert false, 'nothing should have been flagged, got ${flag}'
 	}
 }
@@ -258,17 +270,424 @@ fn test_verbs_that_forward_their_arguments_do_not_read_flags() {
 	}
 }
 
-fn test_the_host_flag_is_global() {
-	// `flags.get` is private to the cli module, so the flag is located by
-	// scanning the list.
+fn test_the_flags_checked_before_parsing_are_the_global_ones() {
+	mut declared := []string{}
 	for flag in drc_command().flags {
-		if flag.name == 'host' {
-			assert flag.global, '--host must be inherited by every command'
-			assert flag.abbrev == 'H'
-			return
+		assert flag.global, '--${flag.name} must be inherited by every command'
+		declared << '--${flag.name}'
+		if flag.abbrev != '' {
+			declared << '-${flag.abbrev}'
 		}
 	}
-	assert false, 'the --host flag is missing'
+	mut checked := []string{}
+	for flag in global_flags {
+		checked << flag.spellings
+	}
+	assert checked == declared
+	assert checked == ['--host', '-H', '--container']
+}
+
+fn test_the_container_comes_from_the_flag_then_the_variable_then_the_session() {
+	saved := os.getenv_opt(container_variable)
+	defer {
+		if value := saved {
+			os.setenv(container_variable, value, true)
+		} else {
+			os.unsetenv(container_variable)
+		}
+	}
+	mut app := App{
+		host: 'myhost'
+	}
+	app.state.container = 'drc-session'
+
+	os.setenv(container_variable, 'variable', true)
+	app.selection = select_container('flag')!
+	assert app.selection == Selection{'drc-flag', '--container'}
+	assert app.target_container()! == 'drc-flag'
+	app.selection = select_container('')!
+	assert app.selection == Selection{'drc-variable', 'DRC_CONTAINER'}
+	assert app.target_container()! == 'drc-variable'
+
+	// Empty counts as unset.
+	os.setenv(container_variable, '', true)
+	app.selection = select_container('')!
+	assert app.target_container()! == 'drc-session'
+
+	// An unusable name must not fall back to the session.
+	for name in ['a;id', 'drc-'] {
+		os.setenv(container_variable, name, true)
+		mut message := ''
+		select_container('') or { message = err.msg() }
+		assert message.starts_with('DRC_CONTAINER: '), name
+		select_container(name) or { message = err.msg() }
+		assert message.starts_with('--container: '), name
+	}
+}
+
+fn test_an_operand_names_the_container_unless_a_flag_contradicts_it() {
+	none_selected := Selection{}
+	flag := Selection{'drc-gnu', container_flag}
+	variable := Selection{'drc-gnu', container_variable}
+	assert none_selected.named([])! == ''
+	assert none_selected.named(['other'])! == 'drc-other'
+	for selection in [flag, variable] {
+		assert selection.named([])! == 'drc-gnu'
+		assert selection.named(['gnu'])! == 'drc-gnu'
+	}
+	assert variable.named(['other'])! == 'drc-other'
+	mut message := ''
+	flag.named(['other']) or { message = err.msg() }
+	assert message.contains('drc-gnu') && message.contains('drc-other'), message
+}
+
+fn test_an_empty_operand_does_not_fall_back_to_another_container() {
+	// `drc rm "$NAME"` with NAME unset.
+	for selection in [Selection{}, Selection{'drc-gnu', container_flag},
+		Selection{'drc-gnu', container_variable}] {
+		mut message := ''
+		selection.named(['']) or { message = err.msg() }
+		assert message == 'a container name is required'
+	}
+}
+
+fn test_a_value_that_v_would_cut_is_refused() {
+	for argument in ['--container==gnu', '--container=a=b', '--host==myhost', '-H=a=b'] {
+		mut message := ''
+		check_global_flags([argument, 'rm']) or { message = err.msg() }
+		assert message.contains('needs a'), argument
+	}
+}
+
+fn test_ports_are_not_published_with_a_selected_container() {
+	mut app := App{
+		host:            'myhost'
+		selection:       Selection{'drc-gnu', container_variable}
+		published_ports: [8080]
+	}
+	mut message := ''
+	up_action(mut app, ['alpine']) or { message = err.msg() }
+	assert message.contains('--publish') && message.contains('DRC_CONTAINER'), message
+}
+
+fn test_a_selected_container_never_replaces_the_tunnel() {
+	session := Selection{}
+	assert session.changes_ports([], [8080])!
+	assert session.changes_ports([8080], [])!
+	assert !session.changes_ports([8080], [8080])!
+	selected := Selection{'drc-gnu', container_variable}
+	assert !selected.changes_ports([], [8080])!
+}
+
+fn test_the_flag_is_refused_where_it_would_have_no_effect() {
+	for verb in ['down', 'doctor'] {
+		mut message := ''
+		Selection{'drc-gnu', container_flag}.check_verb_use(verb) or { message = err.msg() }
+		assert message.contains('`${verb}`'), verb
+		Selection{'drc-gnu', container_variable}.check_verb_use(verb)!
+		Selection{}.check_verb_use(verb)!
+	}
+	for verb in ['up', 'x', 'sh', 'cp', 'enter', 'ls', 'status', 'rm'] {
+		Selection{'drc-gnu', container_flag}.check_verb_use(verb)!
+	}
+}
+
+fn test_up_says_where_the_next_commands_go_when_it_may_surprise() {
+	session := Selection{}
+	assert up_notes(session, 'drc-a', '', 'myhost', 'myhost') == []
+	assert up_notes(session, 'drc-a', 'drc-a', 'myhost', 'myhost') == []
+	assert up_notes(session, 'drc-b', 'drc-a', 'myhost', 'myhost') == [
+		'session moved from drc-a to drc-b',
+	]
+
+	selected := Selection{'drc-a', container_variable}
+	assert up_notes(selected, 'drc-a', 'drc-session', 'myhost', 'myhost') == []
+	assert up_notes(selected, 'drc-b', '', 'myhost', 'other') == [
+		'commands still go to drc-a, because of DRC_CONTAINER',
+		'commands still go to other by default: for myhost, pass --host or set DRC_HOST',
+	]
+}
+
+fn test_the_containers_commands_may_go_to_are_marked() {
+	assert list_marker('drc-a', 'drc-a', '') == '  (session)'
+	assert list_marker('drc-a', 'drc-b', 'drc-a') == '  (selected)'
+	assert list_marker('drc-a', 'drc-a', 'drc-a') == '  (session, selected)'
+	assert list_marker('drc-a', 'drc-b', '') == ''
+}
+
+// with_home runs a test in a home of its own, so that nothing touches the real
+// state.
+fn with_home(name string, body fn () !) ! {
+	home := os.getenv('HOME')
+	root := os.join_path(os.temp_dir(), 'drc${os.getpid()}-${name}')
+	os.mkdir_all(root)!
+	os.setenv('HOME', root, true)
+	defer {
+		os.setenv('HOME', home, true)
+		os.rmdir_all(root) or {}
+	}
+	assert os.home_dir() == root
+	body()!
+}
+
+// record stands for another drc that opens a tunnel.
+fn record(host string, pid int, ports []int) ! {
+	mut other := state.load(host)!
+	other.pid = pid
+	other.ports = ports
+	other.save()!
+}
+
+fn test_a_change_keeps_what_another_drc_recorded_meanwhile() {
+	with_home('reload', fn () ! {
+		changes := {
+			'tunnel':    fn (mut app App) ! {
+				app.record_tunnel(42, '/run/docker.sock')!
+			}
+			'ports':     fn (mut app App) ! {
+				app.reopen_with_ports([8080])!
+			}
+			'down':      fn (mut app App) ! {
+				app.state.pid = 42
+				record('myhost', 42, [])!
+				app.forget_tunnel(42)!
+			}
+			'container': fn (mut app App) ! {
+				app.forget_container('drc-mine')!
+			}
+		}
+		for name, change in changes {
+			mut slow := new_app('myhost')!
+			slow.state.container = 'drc-mine'
+			slow.state.save()!
+			mut other := new_app('myhost')!
+			other.state.container = 'drc-other'
+			other.state.save()!
+			change(mut slow)!
+			assert state.load('myhost')!.container == 'drc-other', name
+		}
+	})!
+}
+
+fn test_down_writes_nothing_without_a_tunnel() {
+	with_home('idle', fn () ! {
+		mut app := new_app('myhost')!
+		app.forget_tunnel(0)!
+		assert !os.exists(os.join_path(state.directory()!, 'myhost.json'))
+	})!
+}
+
+fn test_down_only_forgets_the_tunnel_it_closed() {
+	with_home('down', fn () ! {
+		mut app := new_app('myhost')!
+		record('myhost', 42, [])!
+		// Held by another drc, which may be stuck: `down` does not wait for it.
+		turn := app.state.acquire('myhost')!
+		defer {
+			turn.release()
+		}
+		app.forget_tunnel(41)!
+		assert state.load('myhost')!.pid == 42
+		app.forget_tunnel(42)!
+		assert state.load('myhost')!.pid == 0
+	})!
+}
+
+fn test_a_change_waits_for_the_drc_that_opens_the_tunnel() {
+	with_home('turns', fn () ! {
+		changes := {
+			'ports':     fn (mut app App) ! {
+				app.reopen_with_ports([8080])!
+			}
+			'session':   fn (mut app App) ! {
+				app.move_session('drc-a', [])!
+			}
+			'container': fn (mut app App) ! {
+				app.forget_container('drc-old')!
+			}
+		}
+		for name, change in changes {
+			mut initial := state.load('myhost')!
+			initial.container = 'drc-old'
+			initial.ports = []
+			initial.save()!
+			before := os.read_file(os.join_path(state.directory()!, 'myhost.json'))!
+			turn := initial.acquire('myhost')!
+			waiter := spawn fn (change fn (mut app App) !) ! {
+				mut app := new_app('myhost')!
+				change(mut app)!
+			}(change)
+			time.sleep(100 * time.millisecond)
+			assert os.read_file(os.join_path(state.directory()!, 'myhost.json'))! == before, name
+			turn.release()
+			waiter.wait()!
+			assert os.read_file(os.join_path(state.directory()!, 'myhost.json'))! != before, name
+		}
+	})!
+}
+
+fn test_a_removed_container_is_no_longer_the_session() {
+	with_home('removed', fn () ! {
+		mut app := new_app('myhost')!
+		app.move_session('drc-a', [])!
+		app.forget_container('drc-b')!
+		assert state.load('myhost')!.container == 'drc-a'
+		app.forget_container('drc-a')!
+		assert state.load('myhost')!.container == ''
+	})!
+}
+
+fn test_only_a_selected_container_leaves_the_session_and_the_host_alone() {
+	with_home('selected', fn () ! {
+		mut app := new_app('first')!
+		app.selection = Selection{'drc-gnu', container_variable}
+		// Without any default host, there is nothing to protect.
+		app.remember_host()!
+		assert state.current_host() == 'first'
+
+		mut selected := new_app('second')!
+		selected.selection = app.selection
+		selected.remember_host()!
+		assert state.current_host() == 'first'
+		assert selected.move_session('drc-gnu', [])! == ''
+		assert state.load('second')!.container == ''
+
+		mut session := new_app('second')!
+		session.remember_host()!
+		assert state.current_host() == 'second'
+		assert session.move_session('drc-a', [])! == ''
+
+		// Another drc changes the record after `session` has read it.
+		mut other := new_app('second')!
+		record('second', 42, [])!
+		assert other.move_session('drc-b', [])! == 'drc-a'
+		assert session.move_session('drc-c', [])! == 'drc-b'
+		recorded := state.load('second')!
+		assert recorded.container == 'drc-c'
+		assert recorded.pid == 42
+	})!
+}
+
+fn test_ports_that_another_tunnel_replaced_are_not_announced() {
+	with_home('replaced', fn () ! {
+		mut slow := new_app('myhost')!
+		slow.reopen_with_ports([8080])!
+		record('myhost', 42, [])!
+		mut message := ''
+		slow.move_session('drc-a', [8080]) or { message = err.msg() }
+		assert message.contains('run the same command again'), message
+		recorded := state.load('myhost')!
+		assert recorded.container == ''
+		assert recorded.ports == []
+	})!
+}
+
+fn test_a_tunnel_that_already_has_the_ports_is_kept() {
+	with_home('same', fn () ! {
+		mut late := new_app('myhost')!
+		record('myhost', 42, [8080])!
+		late.reopen_with_ports([8080])!
+		assert state.load('myhost')!.pid == 42
+		late.reopen_with_ports([])!
+		assert state.load('myhost')!.pid == 0
+	})!
+}
+
+fn test_ports_that_prevent_the_tunnel_are_not_kept() {
+	with_home('restore', fn () ! {
+		mut app := new_app('myhost')!
+		app.reopen_with_ports([8080])!
+		app.restore_ports([8080], [5432])!
+		assert state.load('myhost')!.ports == [5432]
+
+		// Another drc has changed them, or opened a tunnel with them.
+		app.restore_ports([8080], [])!
+		assert state.load('myhost')!.ports == [5432]
+		record('myhost', 42, [8080])!
+		app.restore_ports([8080], [])!
+		assert state.load('myhost')!.ports == [8080]
+	})!
+}
+
+fn test_a_selected_up_does_not_wait_for_the_lock() {
+	with_home('patient', fn () ! {
+		mut app := new_app('myhost')!
+		app.selection = Selection{'drc-gnu', container_variable}
+		turn := app.state.acquire('myhost')!
+		defer {
+			turn.release()
+		}
+		app.move_session('drc-gnu', [])!
+	})!
+}
+
+fn test_a_session_moved_during_the_wait_is_not_forgotten() {
+	with_home('moved', fn () ! {
+		mut app := new_app('myhost')!
+		app.move_session('drc-a', [])!
+		turn := app.state.acquire('myhost')!
+		waiter := spawn fn () ! {
+			mut late := new_app('myhost')!
+			late.forget_container('drc-a')!
+		}()
+		time.sleep(100 * time.millisecond)
+		mut other := state.load('myhost')!
+		other.container = 'drc-b'
+		other.save()!
+		turn.release()
+		waiter.wait()!
+		assert state.load('myhost')!.container == 'drc-b'
+	})!
+}
+
+fn test_removing_another_container_does_not_wait_for_the_lock() {
+	with_home('removal', fn () ! {
+		mut app := new_app('myhost')!
+		app.move_session('drc-a', [])!
+		turn := app.state.acquire('myhost')!
+		defer {
+			turn.release()
+		}
+		app.forget_container('drc-b')!
+		assert state.load('myhost')!.container == 'drc-a'
+	})!
+}
+
+fn test_a_tunnel_whose_engine_does_not_answer_is_not_used_again() {
+	assert opened_by_another(41, 42, true)
+	assert !opened_by_another(41, 42, false)
+	assert !opened_by_another(42, 42, true)
+}
+
+fn test_a_host_that_would_leave_the_state_directory_is_refused() {
+	assert is_safe_host('myhost') && is_safe_host('user@10.0.0.1')
+	for host in ['', '-oProxyCommand=id', 'a/b', '../b', 'a\\b'] {
+		assert !is_safe_host(host), host
+	}
+}
+
+fn test_a_tunnel_that_another_drc_has_just_opened_is_not_replaced() {
+	with_home('adopted', fn () ! {
+		first := new_app('myhost')!
+		turn := first.state.acquire('myhost')!
+		// It would call ssh if it did not wait, and fail.
+		waiter := spawn fn () !App {
+			mut late := new_app('myhost')!
+			late.open_tunnel()!
+			return late
+		}()
+		time.sleep(100 * time.millisecond)
+		// Alive: a process that exists, and a socket that answers.
+		mut listener := unix.listen_stream(first.state.local_socket())!
+		defer {
+			listener.close() or {}
+		}
+		record('myhost', os.getpid(), [8080])!
+		turn.release()
+		late := waiter.wait()!
+		assert late.state.pid == os.getpid()
+		assert late.state.ports == [8080]
+	})!
 }
 
 fn test_the_engine_is_derived_from_its_socket() {
