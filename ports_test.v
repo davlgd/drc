@@ -848,6 +848,27 @@ fn test_the_json_list_fails_when_the_connection_is_lost() {
 	})!
 }
 
+fn test_the_json_list_is_about_a_single_engine() {
+	with_host([], fn (host Host, mut app App) ! {
+		app.json = true
+		host.runs('drc-a')!
+		os.write_file(os.join_path(host.root, 'gone'), '')!
+		os.write_file(os.join_path(host.root, 'replaced-at'), '/containers/drc-a/json')!
+		message := failure_of(fn [mut app] () ! {
+			list_action(mut app, [])!
+		})
+		assert message.contains('another engine of myhost'), message
+
+		// A record that is lost changes nothing.
+		os.rm(os.join_path(host.root, 'replaced-at'))!
+		os.rm(os.join_path(host.root, 'gone'))!
+		app.state.socket = ''
+		app.state.save()!
+		app.state.socket = '/run/docker.sock'
+		assert printed_by(list_action, mut app)!.out.contains('"drc-a"')
+	})!
+}
+
 fn test_the_json_status_is_about_a_single_tunnel() {
 	with_host([], fn (host Host, mut app App) ! {
 		app.json = true

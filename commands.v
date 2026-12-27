@@ -299,7 +299,13 @@ fn enter_action(mut app App, _args []string) !int {
 fn list_action(mut app App, _args []string) !int {
 	mut client := app.connect()!
 	if app.json {
-		println(as_json(app.container_reports(client, client.list_containers(name_prefix)!)!)!)
+		reports := app.container_reports(client, client.list_containers(name_prefix)!)!
+		// Another engine would not know the containers that were listed. No socket only
+		// means that the record was lost.
+		if app.with_current_record().state.socket !in ['', app.state.socket] {
+			return error('another drc connected to another engine of ${app.host} meanwhile: run the same command again')
+		}
+		println(as_json(reports)!)
 		return 0
 	}
 
