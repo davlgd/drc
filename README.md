@@ -98,9 +98,9 @@ Short distribution names are expanded for you: `alpine`, `debian`, `ubuntu`, `fe
 
 ### Choosing the host
 
-In order of precedence: `--host <ssh-host>` (also `-H`, or `--host=<host>`) for one invocation, `DRC_HOST` for one shell, or the host remembered by the last `up`.
+In order of precedence: `--host <ssh-host>` (also `-H`, or `--host=<host>`) for one invocation, `DRC_HOST` for one shell, or the host remembered by the last `up`. An empty `DRC_HOST` counts as unset, whereas an empty `--host` is refused.
 
-The flag comes before the operands, and may sit either side of the verb. The two exceptions are `x` and `sh`: they forward every argument to the container, `--host` included, so there it has to come before the verb.
+The flag comes before the operands, and may sit either side of the verb. The two exceptions are `x` (also spelled `exec`) and `sh`: they forward every argument to the container, `--host` included, so there it has to come before the verb.
 
 ## Testing a web server in the container
 

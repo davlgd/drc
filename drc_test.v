@@ -2,6 +2,7 @@ module main
 
 import cli { Command }
 import os
+import state
 
 // These cover the pure decisions: what an image name expands to, what a
 // container ends up called, and the shape of the command tree.
@@ -43,9 +44,57 @@ fn test_a_reference_that_yields_an_unusable_name_is_refused() {
 fn test_a_forgotten_host_value_is_caught_before_parsing() {
 	// `drc --host ls` would otherwise take `ls` for a host name and print
 	// the help screen with no explanation.
-	for arguments in [['--host', 'ls'], ['-H', 'up', 'alpine'], ['--host']] {
+	forgotten := [
+		['--host', 'ls'],
+		['-H', 'up', 'alpine'],
+		['--host', 'exec', 'ls'],
+		['--host', 'version'],
+		['--host', 'man'],
+		['--host', '-v', 'ls'],
+		['--host'],
+	]
+	for arguments in forgotten {
 		check_host_argument(arguments) or { continue }
 		assert false, '${arguments} should have been refused'
+	}
+}
+
+fn test_an_empty_host_does_not_fall_back_to_another_one() {
+	// `drc --host "$HOST" rm` with HOST unset would otherwise remove a
+	// container on the host used last.
+	for flag in [['--host', ''], ['-H', ''], ['--host='], ['-H=']] {
+		for verb in ['rm', 'x'] {
+			mut arguments := flag.clone()
+			arguments << verb
+			check_host_argument(arguments) or {
+				assert err.msg().contains('empty')
+				continue
+			}
+			assert false, '${arguments} should have been refused'
+		}
+		mut arguments := ['rm']
+		arguments << flag
+		check_host_argument(arguments) or { continue }
+		assert false, '${arguments} should have been refused'
+	}
+}
+
+fn test_a_host_named_like_a_verb_can_be_attached() {
+	mut message := ''
+	check_host_argument(['--host', 'exec', 'ls']) or { message = err.msg() }
+	assert message.contains('write --host=exec')
+	check_host_argument(['--host=exec', 'ls'])!
+	check_host_argument(['-H=exec', 'ls'])!
+}
+
+fn test_an_operand_named_like_a_verb_is_not_the_verb() {
+	// `misplaced_host_flag` has the right message for these.
+	for name in ['x', 'exec', 'sh'] {
+		check_host_argument(['rm', name, '--host', 'myhost'])!
+		check_host_argument(['up', 'alpine', name, '--host=myhost'])!
+		// Nor when the verb is mistyped, which `check_verb` reports.
+		check_host_argument(['remove', name, '--host', 'myhost'])!
+		check_host_argument(['--host', 'myhost', 'remove', name, '--host', 'myhost'])!
 	}
 }
 
@@ -72,6 +121,32 @@ fn test_a_misplaced_flag_is_named_rather_than_its_value() {
 	}
 }
 
+fn test_the_host_comes_from_the_flag_then_the_variable_then_the_last_up() {
+	home := os.getenv('HOME')
+	host := os.getenv_opt('DRC_HOST')
+	root := os.join_path(os.temp_dir(), 'drc${os.getpid()}-home')
+	os.mkdir_all(root)!
+	os.setenv('HOME', root, true)
+	defer {
+		os.setenv('HOME', home, true)
+		if value := host {
+			os.setenv('DRC_HOST', value, true)
+		} else {
+			os.unsetenv('DRC_HOST')
+		}
+		os.rmdir_all(root) or {}
+	}
+	// Nothing below may touch the real state.
+	assert os.home_dir() == root
+	state.set_current_host('remembered')!
+	os.setenv('DRC_HOST', 'variable', true)
+	assert resolve_host('flag') == 'flag'
+	assert resolve_host('') == 'variable'
+	// Empty counts as unset.
+	os.setenv('DRC_HOST', '', true)
+	assert resolve_host('') == 'remembered'
+}
+
 fn test_every_known_verb_is_accepted() {
 	for verb in ['up', 'x', 'exec', 'sh', 'cp', 'enter', 'ls', 'status', 'rm', 'down', 'doctor',
 		'help', 'version', 'man'] {
@@ -87,19 +162,37 @@ fn test_every_known_verb_is_accepted() {
 
 fn test_arguments_meant_for_the_container_are_left_alone() {
 	// Everything after `x` belongs to the container, --host included.
-	check_host_argument(['x', 'echo', '--host'])!
+	for verb in ['x', 'exec', 'sh'] {
+		check_host_argument([verb, 'echo', '--host'])!
+		check_host_argument([verb, 'echo', '--host', '-v'])!
+		check_host_argument([verb, 'echo', '--host=other'])!
+		check_host_argument(['--host', 'myhost', verb, 'echo'])!
+	}
 	check_host_argument(['--host', 'myhost', 'up', 'alpine'])!
+	// `sh` has no alias, which does not make an empty argument one.
+	check_host_argument(['', '--host', 'myhost'])!
+	// An empty operand of the command is no concern of the flag.
+	check_host_argument(['x', 'echo', '--host', ''])!
 }
 
 fn test_a_host_flag_right_after_a_pass_through_verb_is_refused() {
 	// `drc x --host myhost echo hi` cannot work: x hands every argument to
 	// the container, so `--host` would be run as a command in there.
-	for arguments in [['x', '--host', 'myhost', 'echo'], ['sh', '-H', 'myhost', 'echo']] {
-		check_host_argument(arguments) or {
-			assert err.msg().contains('before the verb')
-			continue
+	for verb in ['x', 'exec', 'sh'] {
+		for flag in [['--host', 'myhost'], ['-H', 'myhost'], ['--host=myhost'], ['-H=myhost']] {
+			mut arguments := [verb]
+			arguments << flag
+			arguments << 'echo'
+			check_host_argument(arguments) or {
+				assert err.msg().contains('before the verb')
+				continue
+			}
+			assert false, '${arguments} should have been refused'
 		}
-		assert false, '${arguments} should have been refused'
+		// The value of a first flag is not the verb.
+		mut message := ''
+		check_host_argument(['--host', 'myhost', verb, '--host', 'other']) or { message = err.msg() }
+		assert message.contains('before the verb')
 	}
 }
 
