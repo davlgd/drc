@@ -15,6 +15,7 @@ fn main() {
 	// Checked before parsing: `cli` would consume the next argument as the
 	// flag's value, and a forgotten host name silently eats the command.
 	check_host_argument(os.args[1..]) or { fail(err) }
+	check_verb(os.args[1..]) or { fail(err) }
 	drc.setup()
 	drc.parse(os.args)
 }
@@ -161,12 +162,10 @@ what to fix.'
 		help_command(),
 	])
 
-	// Without an `execute`, `cli` answers an unknown command with the help
-	// screen and a success status. Both are wrong for a script.
+	// Reached without a verb, since `check_verb` has refused the unknown ones.
+	// Without an `execute`, `cli` would answer with a success status, which is
+	// wrong for a script.
 	drc.execute = fn (cmd Command) ! {
-		if cmd.args.len > 0 {
-			fail(error('unknown command `${cmd.args[0]}` (try `drc help`)'))
-		}
 		eprint(cmd.help_message())
 		exit(2)
 	}

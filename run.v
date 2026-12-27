@@ -47,11 +47,61 @@ fn misplaced_host_flag(cmd Command) ?string {
 		return none
 	}
 	for argument in cmd.args {
-		if argument in ['--host', '-H'] || argument.starts_with('--host=') {
+		if is_host_flag(argument) {
 			return argument.all_before('=')
 		}
 	}
 	return none
+}
+
+// is_host_flag recognises every way to write the flag, its value attached or
+// not.
+fn is_host_flag(argument string) bool {
+	return argument.all_before('=') in ['--host', '-H']
+}
+
+// spellings returns every word that calls one of the commands: their names
+// and their aliases.
+fn spellings(commands []Command) []string {
+	mut words := commands.map(it.name)
+	words << commands.map(it.alias).filter(it != '')
+	return words
+}
+
+// verbs returns every word that names a command.
+fn verbs() []string {
+	mut words := spellings(drc_command().commands)
+	// `cli` adds these on its own, but only once it parses the arguments.
+	words << ['version', 'man']
+	return words
+}
+
+// verb_index finds the verb: the first word that is neither a flag nor the
+// value of `--host`. In `rm exec`, `exec` is a container.
+fn verb_index(arguments []string) ?int {
+	for index, argument in arguments {
+		is_host_value := index > 0 && arguments[index - 1] in ['--host', '-H']
+		if !is_host_value && !argument.starts_with('-') {
+			return index
+		}
+	}
+	return none
+}
+
+// check_verb refuses an unknown verb. `cli` skips the words it does not know
+// until it finds a command, so that `drc delete rm` would remove the session
+// container.
+fn check_verb(arguments []string) ! {
+	index := verb_index(arguments) or { return }
+	if arguments[index] in verbs() {
+		return
+	}
+	// In `drc -p 8080 up`, the mistake is the flag and not its value.
+	before := if index > 0 { arguments[index - 1] } else { '' }
+	if before.starts_with('-') && !is_host_flag(before) {
+		return error('unknown command `${arguments[index]}`, or misplaced flag `${before}` before it (try `drc help`)')
+	}
+	return error('unknown command `${arguments[index]}` (try `drc help`)')
 }
 
 // resolve_host applies the precedence rule: explicit flag, then environment,

@@ -49,6 +49,42 @@ fn test_a_forgotten_host_value_is_caught_before_parsing() {
 	}
 }
 
+fn test_an_unknown_verb_does_not_run_the_next_known_one() {
+	// `cli` alone would remove the session container for `drc delete rm`.
+	for arguments in [['delete', 'rm'], ['remove', 'x', 'ls'], ['--host', 'myhost', 'delete', 'rm'],
+		['--host=myhost', 'delete', 'rm'], ['', 'rm']] {
+		mut message := ''
+		check_verb(arguments) or { message = err.msg() }
+		assert message.contains('unknown command'), '${arguments} should have been refused'
+	}
+}
+
+fn test_a_misplaced_flag_is_named_rather_than_its_value() {
+	for flag in ['-p', '--publish', '--hots'] {
+		mut message := ''
+		check_verb([flag, '8080', 'up', 'alpine']) or { message = err.msg() }
+		assert message.contains('misplaced flag `${flag}`')
+	}
+	for arguments in [['delete'], ['--host=myhost', 'delete']] {
+		mut message := ''
+		check_verb(arguments) or { message = err.msg() }
+		assert message != '' && !message.contains('misplaced')
+	}
+}
+
+fn test_every_known_verb_is_accepted() {
+	for verb in ['up', 'x', 'exec', 'sh', 'cp', 'enter', 'ls', 'status', 'rm', 'down', 'doctor',
+		'help', 'version', 'man'] {
+		check_verb([verb])!
+		check_verb(['--host', 'myhost', verb, 'operand'])!
+		check_verb(['-H=myhost', verb])!
+	}
+	// No verb at all gets the help screen.
+	for arguments in [[]string{}, ['--help'], ['--version'], ['--host', 'myhost']] {
+		check_verb(arguments)!
+	}
+}
+
 fn test_arguments_meant_for_the_container_are_left_alone() {
 	// Everything after `x` belongs to the container, --host included.
 	check_host_argument(['x', 'echo', '--host'])!
@@ -91,7 +127,7 @@ fn test_names_that_a_shell_would_interpret_are_refused() {
 fn test_a_trailing_host_flag_is_detected() {
 	// `drc up alpine --host myhost`: cli stops reading flags at the first
 	// operand, so this one would be taken for a container name.
-	for spelling in ['--host', '-H', '--host=myhost'] {
+	for spelling in ['--host', '-H', '--host=myhost', '-H=myhost'] {
 		flag := misplaced_host_flag(Command{ args: ['alpine', spelling, 'myhost'] }) or {
 			assert false, '${spelling} should have been detected'
 			return
