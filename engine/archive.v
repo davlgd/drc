@@ -18,19 +18,31 @@ const executable_mode = u32(0o755)
 const file_mode = u32(0o644)
 
 // copy_to uploads a local file or directory into remote_dir inside a
-// container.
-pub fn (c &Client) copy_to(container string, local_path string, remote_dir string) ! {
+// container. It returns how many symlinks of the directory were skipped.
+pub fn (c &Client) copy_to(container string, local_path string, remote_dir string) !int {
+	archive, skipped := pack(local_path)!
+
+	path := '/containers/${escape(container)}/archive?path=${escape(remote_dir)}'
+	c.do(method: 'PUT', path: path, content_type: 'application/x-tar', body: archive) or {
+		return error('uploading to ${container}: ${err.msg()}')
+	}
+	return skipped
+}
+
+// pack archives a local file or directory, and counts the symlinks it skips.
+fn pack(local_path string) !([]u8, int) {
+	// Checked first: `os.exists` follows links, and a dangling one would be
+	// reported as missing.
+	if os.is_link(local_path) {
+		return error('nothing to copy: ${local_path} is a symlink, and symlinks are skipped')
+	}
 	if !os.exists(local_path) {
 		return error('${local_path} does not exist')
 	}
 
 	mut writer := ustar.new_writer()
-	add_entry(mut writer, local_path, os.base(local_path.trim_right('/')))!
-
-	path := '/containers/${escape(container)}/archive?path=${escape(remote_dir)}'
-	c.do(method: 'PUT', path: path, content_type: 'application/x-tar', body: writer.bytes()) or {
-		return error('uploading to ${container}: ${err.msg()}')
-	}
+	skipped := add_entry(mut writer, local_path, os.base(local_path.trim_right('/')))!
+	return writer.bytes(), skipped
 }
 
 // copy_from downloads remote_path out of a container. When local_path is an
@@ -236,24 +248,26 @@ fn (mut u Unpacker) finish() ! {
 }
 
 // add_entry appends a path to the archive under name, recursing into
-// directories.
-fn add_entry(mut writer ustar.Writer, path string, name string) ! {
+// directories. It returns how many symlinks it skipped.
+fn add_entry(mut writer ustar.Writer, path string, name string) !int {
 	// Only regular files and directories are carried. A symlink would need
 	// its target recorded, and following one could walk out of the tree or
 	// loop; neither is worth it for copying build inputs.
 	if os.is_link(path) {
-		return
+		return 1
 	}
 	if os.is_dir(path) {
 		writer.add_dir(name, executable_mode)!
+		mut skipped := 0
 		for child in os.ls(path)! {
-			add_entry(mut writer, os.join_path(path, child), '${name}/${child}')!
+			skipped += add_entry(mut writer, os.join_path(path, child), '${name}/${child}')!
 		}
-		return
+		return skipped
 	}
 
 	mode := if os.is_executable(path) { executable_mode } else { file_mode }
 	writer.add_file(name, mode, os.read_bytes(path)!)!
+	return 0
 }
 
 // Extractor unpacks a tar stream to disk. The reader interface cannot

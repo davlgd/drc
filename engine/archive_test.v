@@ -521,6 +521,46 @@ fn test_a_copy_of_nothing_is_not_a_success() {
 	}
 }
 
+fn test_a_lone_symlink_is_not_packed() {
+	root := scratch('lone')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	link := os.join_path(root, 'link')
+	for target in ['dest', 'missing'] {
+		os.symlink(target, link)!
+		mut failure := ''
+		pack(link) or { failure = err.msg() }
+		assert failure == 'nothing to copy: ${link} is a symlink, and symlinks are skipped', target
+		os.rm(link)!
+	}
+}
+
+fn test_the_symlinks_of_a_directory_are_counted() {
+	root := scratch('counted')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	source := os.join_path(root, 'source')
+	nested := os.join_path(source, 'nested')
+	os.mkdir_all(nested)!
+	os.write_file(os.join_path(nested, 'file'), 'payload')!
+	_, none_skipped := pack(source)!
+	assert none_skipped == 0
+
+	os.symlink('file', os.join_path(nested, 'link'))!
+	os.symlink('nested', os.join_path(source, 'directory'))!
+	os.symlink('missing', os.join_path(source, 'dangling'))!
+	archive, skipped := pack(source)!
+	assert skipped == 3
+
+	destination := os.join_path(root, 'dest')
+	assert extract(archive, destination) == ''
+	assert os.ls(os.join_path(destination, 'source'))! == ['nested']
+	assert os.ls(os.join_path(destination, 'source', 'nested'))! == ['file']
+	assert os.read_file(os.join_path(destination, 'source', 'nested', 'file'))! == 'payload'
+}
+
 // serve_once answers one request with the given pieces and closes.
 fn serve_once(mut listener unix.StreamListener, pieces [][]u8) {
 	mut conn := listener.accept() or { return }
