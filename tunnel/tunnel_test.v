@@ -203,6 +203,11 @@ fn test_a_port_is_picked_below_those_that_the_system_gives() {
 }
 
 fn test_a_port_that_drc_could_not_open_is_not_free() {
+	// On macOS and the BSDs, only an attempt to connect notices this one.
+	mut everywhere := net.listen_tcp(.ip, '0.0.0.0:0')!
+	assert !is_free(int(everywhere.addr()!.port()!))
+	everywhere.close()!
+
 	mut listener := net.listen_tcp(.ip6, '[::1]:0') or { return }
 	port := int(listener.addr()!.port()!)
 	assert !is_free(port)
