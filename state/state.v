@@ -8,6 +8,11 @@ module state
 import json2
 import os
 
+#include <fcntl.h>
+#include <sys/file.h>
+
+fn C.flock(descriptor i32, operation i32) i32
+
 // current_host_file records the host most recently used, so that a shell
 // which has not exported DRC_HOST still targets the expected machine.
 const current_host_file = 'current-host'
@@ -97,6 +102,38 @@ pub fn (s &State) save() ! {
 		os.rm(temporary) or {}
 		return error('writing ${s.path}: ${err.msg()}')
 	}
+}
+
+// Lock keeps other drc out until it is released, or until this one ends.
+pub struct Lock {
+	descriptor int
+}
+
+// acquire waits for its turn to change what the drc using this host share.
+pub fn (s &State) acquire() !Lock {
+	path := '${s.path}.lock'
+	// Closed in the ssh that holds the tunnel, which would otherwise keep the
+	// lock for as long as it runs.
+	descriptor := C.open(&char(path.str), C.O_CREAT | C.O_RDWR | C.O_CLOEXEC, 0o600)
+	if descriptor < 0 {
+		return error('opening ${path}: ${os.posix_get_error_msg(C.errno)}')
+	}
+	for C.flock(descriptor, C.LOCK_EX) != 0 {
+		if C.errno != C.EINTR {
+			reason := os.posix_get_error_msg(C.errno)
+			C.close(descriptor)
+			return error('locking ${path}: ${reason}')
+		}
+	}
+	return Lock{
+		descriptor: descriptor
+	}
+}
+
+// release lets the next one in. The file stays: removing it would let two drc
+// lock two different files under the same name.
+pub fn (l Lock) release() {
+	C.close(l.descriptor)
 }
 
 // current_host returns the host remembered by the last successful `up`, or an

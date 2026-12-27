@@ -98,7 +98,7 @@ Short distribution names are expanded for you: `alpine`, `debian`, `ubuntu`, `fe
 
 ### Choosing the host
 
-In order of precedence: `--host <ssh-host>` (also `-H`, or `--host=<host>`) for one invocation, `DRC_HOST` for one shell, or the host remembered by the last `up` without a [selected container](#choosing-the-container). An empty `DRC_HOST` counts as unset, whereas an empty `--host` is refused.
+In order of precedence: `--host <ssh-host>` (also `-H`, or `--host=<host>`) for one invocation, `DRC_HOST` for one shell, or the remembered host: the one of the last `up`, unless that one had a [selected container](#choosing-the-container) and a host was already remembered. An empty `DRC_HOST` counts as unset, whereas an empty `--host` is refused.
 
 The flag comes before the operands, and may sit either side of the verb. The two exceptions are `x` (also spelled `exec`) and `sh`: they forward every argument to the container, `--host` included, so there it has to come before the verb.
 
@@ -121,6 +121,7 @@ $ drc rm                                  # removes drc-gnu
 - `--container` goes where `--host` goes: before the operands, and before the verb with `x` and `sh`.
 - With a selected container, `up` changes nothing the others rely on: neither the session, nor the remembered host unless there is none.
 - It does not take `--publish` either: changing the published ports reopens the tunnel, which would interrupt what the others are running.
+- `down` and `doctor` act on the whole host. They ignore `DRC_CONTAINER` and refuse `--container`.
 - `up` and `rm` still take a name as an operand. It wins over `DRC_CONTAINER`, and is refused if it contradicts `--container`.
 
 ## Testing a web server in the container

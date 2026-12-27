@@ -28,7 +28,7 @@ $ drc x make test
 $ drc rm
 ```
 
-An agent whose commands each start in a new shell passes `--container task-42` instead.
+An agent whose commands each start in a new shell passes `--host myhost --container task-42` before the verb of each one instead. Both are needed: without `--host`, the command goes to the remembered host, which another client may have changed.
 
 ## Faithful arguments
 

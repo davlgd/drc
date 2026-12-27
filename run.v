@@ -33,6 +33,7 @@ fn dispatch(cmd Command, min int, max int, action Action) {
 	host := cmd.flags.get_string('host') or { '' }
 	container := cmd.flags.get_string('container') or { '' }
 	selection := select_container(container) or { fail(err) }
+	selection.check_verb_use(cmd.name) or { fail(err) }
 	mut app := new_app(resolve_host(host)) or { fail(err) }
 	app.selection = selection
 	// Only `up` declares this flag; everywhere else the list is empty.

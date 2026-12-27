@@ -80,7 +80,22 @@ fn (mut a App) connect() !engine.Client {
 	return client
 }
 
+// open_tunnel opens a tunnel in place of the one this drc knows. Only one drc
+// does so at a time for a host, since they share the socket: a second one would
+// remove the socket that the first has just opened.
 fn (mut a App) open_tunnel() ! {
+	known := a.state.pid
+	turn := a.state.acquire()!
+	defer {
+		turn.release()
+	}
+	recorded := state.load(a.host)!
+	if recorded.pid != known && tunnel.alive(recorded.local_socket(), recorded.pid) {
+		// Another drc has just replaced it.
+		a.state = recorded
+		return
+	}
+
 	if a.state.pid != 0 && tunnel.is_ours(a.state.pid, a.host, a.state.local_socket()) {
 		tunnel.close(a.state.pid)
 	}
@@ -147,14 +162,20 @@ fn (a &App) remember_host() ! {
 
 // move_session makes a container the session one, unless a container is
 // selected. It returns the one that was.
+//
+// The recorded ports are those of the tunnel, which another drc may have
+// replaced since this one asked for its own.
 fn (mut a App) move_session(name string, ports []int) !string {
 	a.reload()!
 	previous := a.state.container
-	if a.selection.name == '' {
-		a.state.container = name
-		a.state.ports = ports
-		a.state.save()!
+	if a.selection.name != '' {
+		return previous
 	}
+	if a.state.ports != ports {
+		return error('another drc has changed the ports published from ${a.host} meanwhile: run the same command again')
+	}
+	a.state.container = name
+	a.state.save()!
 	return previous
 }
 
@@ -227,6 +248,28 @@ fn (s Selection) named(operands []string) !string {
 		return error('${container_flag} says ${s.name} and the operand says ${name}: keep only one')
 	}
 	return name
+}
+
+// check_verb_use refuses the flag for the verbs that act on the whole host. `down`
+// would interrupt every container while seeming to stop one. The variable is
+// accepted, since it is set for a whole shell.
+fn (s Selection) check_verb_use(verb string) ! {
+	if s.origin == container_flag && verb in ['down', 'doctor'] {
+		return error('`${verb}` acts on the whole host and takes no ${container_flag}')
+	}
+}
+
+// changes_ports tells whether an `up` that publishes these ports has to replace
+// the tunnel, given those it forwards. It never does with a selected container:
+// that would interrupt what the others are running.
+fn (s Selection) changes_ports(published []int, forwarded []int) !bool {
+	if s.name == '' {
+		return published != forwarded
+	}
+	if published.len > 0 {
+		return error('--publish reopens the tunnel that every client of the host shares, so it does not work with a container selected by ${s.origin}')
+	}
+	return false
 }
 
 // is_safe_host keeps host names to what ssh reads as a destination and what

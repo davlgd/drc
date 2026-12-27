@@ -61,6 +61,7 @@ jobs:
           refused 'before the verb' x --container gnu ls
           refused 'before the verb' x --host myhost ls
           refused '--container: ' --container 'a;b' down
+          refused 'takes no --container' --container gnu down
           DRC_CONTAINER='a;b' refused 'DRC_CONTAINER: ' down
 
       # `status` works without a host to reach. Nothing else here would notice a

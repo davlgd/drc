@@ -22,17 +22,12 @@ fn up_action(mut app App, args []string) !int {
 		name = container_name(image)!
 	}
 
+	// The forwards are arguments to ssh, so a change in the published set means a
+	// new tunnel. Recorded before connecting, so the one opened below already
+	// carries them.
 	ports := app.published_ports
-	if app.selection.name == '' {
-		// The forwards are arguments to ssh, so a change in the published set
-		// means a new tunnel. Recorded before connecting, so the one opened
-		// below already carries them.
-		if ports != app.state.ports {
-			app.reopen_with_ports(ports)!
-		}
-	} else if ports.len > 0 {
-		// It would interrupt what the others are running.
-		return error('--publish reopens the tunnel that every client of ${app.host} shares, so it does not work with a container selected by ${app.selection.origin}')
+	if app.selection.changes_ports(ports, app.state.ports)! {
+		app.reopen_with_ports(ports)!
 	}
 
 	mut client := app.connect()!

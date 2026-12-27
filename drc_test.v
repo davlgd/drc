@@ -1,6 +1,7 @@
 module main
 
 import cli { Command }
+import net.unix
 import os
 import state
 import v.vmod
@@ -368,6 +369,28 @@ fn test_ports_are_not_published_with_a_selected_container() {
 	assert message.contains('--publish') && message.contains('DRC_CONTAINER'), message
 }
 
+fn test_a_selected_container_never_replaces_the_tunnel() {
+	session := Selection{}
+	assert session.changes_ports([], [8080])!
+	assert session.changes_ports([8080], [])!
+	assert !session.changes_ports([8080], [8080])!
+	selected := Selection{'drc-gnu', container_variable}
+	assert !selected.changes_ports([], [8080])!
+}
+
+fn test_the_flag_is_refused_where_it_would_have_no_effect() {
+	for verb in ['down', 'doctor'] {
+		mut message := ''
+		Selection{'drc-gnu', container_flag}.check_verb_use(verb) or { message = err.msg() }
+		assert message.contains('`${verb}`'), verb
+		Selection{'drc-gnu', container_variable}.check_verb_use(verb)!
+		Selection{}.check_verb_use(verb)!
+	}
+	for verb in ['up', 'x', 'sh', 'cp', 'enter', 'ls', 'status', 'rm'] {
+		Selection{'drc-gnu', container_flag}.check_verb_use(verb)!
+	}
+}
+
 fn test_up_says_where_the_next_commands_go_when_it_may_surprise() {
 	session := Selection{}
 	assert up_notes(session, 'drc-a', '', 'myhost', 'myhost') == []
@@ -464,10 +487,90 @@ fn test_only_a_selected_container_leaves_the_session_and_the_host_alone() {
 		mut session := new_app('second')!
 		session.remember_host()!
 		assert state.current_host() == 'second'
-		assert session.move_session('drc-a', [8080])! == ''
-		assert session.move_session('drc-b', [])! == 'drc-a'
-		assert state.load('second')!.container == 'drc-b'
+		assert session.move_session('drc-a', [])! == ''
+
+		// Another drc changes the record after `session` has read it.
+		mut other := new_app('second')!
+		other.record_tunnel(42, '/run/docker.sock', [])!
+		assert other.move_session('drc-b', [])! == 'drc-a'
+		assert session.move_session('drc-c', [])! == 'drc-b'
+		recorded := state.load('second')!
+		assert recorded.container == 'drc-c'
+		assert recorded.pid == 42
 	})!
+}
+
+fn test_ports_that_another_tunnel_replaced_are_not_announced() {
+	with_home('replaced', fn () ! {
+		mut slow := new_app('myhost')!
+		slow.reopen_with_ports([8080])!
+		mut other := new_app('myhost')!
+		other.record_tunnel(42, '/run/docker.sock', [])!
+		mut message := ''
+		slow.move_session('drc-a', [8080]) or { message = err.msg() }
+		assert message.contains('run the same command again'), message
+		recorded := state.load('myhost')!
+		assert recorded.container == ''
+		assert recorded.ports == []
+	})!
+}
+
+fn test_a_tunnel_that_another_drc_has_just_opened_is_not_replaced() {
+	with_home('adopted', fn () ! {
+		mut late := new_app('myhost')!
+		mut first := new_app('myhost')!
+		// Alive: a process that exists, and a socket that answers.
+		mut listener := unix.listen_stream(first.state.local_socket())!
+		defer {
+			listener.close() or {}
+		}
+		first.record_tunnel(os.getpid(), '/run/docker.sock', [8080])!
+		// It would call ssh otherwise, and fail.
+		late.open_tunnel()!
+		assert late.state.pid == os.getpid()
+		assert late.state.ports == [8080]
+	})!
+}
+
+fn test_the_engine_is_derived_from_its_socket() {
+	// The API is the same for both; only the CLI `enter` calls and the name
+	// shown to the user depend on which engine answered.
+	assert engine_cli('/run/user/1000/podman/podman.sock') == 'podman'
+	assert engine_name('/run/user/1000/podman/podman.sock') == 'Podman'
+	assert engine_cli('/run/user/1000/docker.sock') == 'docker'
+	assert engine_name('/var/run/docker.sock') == 'Docker'
+}
+
+fn test_the_rootful_docker_socket_is_flagged() {
+	// Reaching it is as good as being root on the host: a privileged
+	// container can mount the whole filesystem.
+	assert grants_host_root('/var/run/docker.sock')
+	assert grants_host_root('/run/docker.sock')
+	// The rootless ones grant their owner's containers and nothing more.
+	assert !grants_host_root('/run/user/1000/docker.sock')
+	assert !grants_host_root('/run/user/1000/podman/podman.sock')
+}
+
+fn test_a_standard_input_that_cannot_be_read_is_not_forwarded() {
+	readable := os.open('/dev/null')!
+	writable := os.create('/dev/null')!
+	saved := os.fd_dup(0)
+	os.fd_dup2(readable.fd, 0)
+	redirected := redirected_stdin() or { -1 }
+	os.fd_dup2(writable.fd, 0)
+	write_only := redirected_stdin() or { -1 }
+	os.fd_close(0)
+	closed := redirected_stdin() or { -1 }
+	os.fd_dup2(saved, 0)
+	os.fd_close(saved)
+	assert redirected == 0
+	assert write_only == -1
+	assert closed == -1
+}
+
+fn test_skipped_symlinks_are_counted_in_words() {
+	assert skipped_symlinks('src', 1) == 'drc: skipped 1 symlink in src'
+	assert skipped_symlinks('src', 2) == 'drc: skipped 2 symlinks in src'
 }
 
 fn test_the_reported_version_is_the_one_of_the_module() {
