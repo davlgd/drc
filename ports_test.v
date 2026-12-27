@@ -632,6 +632,9 @@ fn test_a_port_lost_during_the_pull_stops_up_before_the_creation() {
 		})
 		assert message.contains('read from master failed'), message
 		assert !os.exists(os.join_path(host.root, 'containers', 'drc-a'))
+		// It only fails once, since nothing else can be picked.
+		requests := os.read_lines(os.join_path(host.root, 'requests'))!
+		assert requests.filter(it == 'cancel 127.0.0.1:${web}').len == 1, requests.str()
 	})!
 }
 
@@ -1427,6 +1430,45 @@ fn test_a_port_taken_on_the_host_leaves_no_container() {
 			assert host.open() == []
 		})!
 	}
+}
+
+fn test_no_other_port_is_picked_for_one_that_was_asked_for() {
+	with_host([], fn (host Host, mut app App) ! {
+		reason := 'Bind for 127.0.0.1:${web} failed: port is already allocated'
+		host.fails_to_start(reason, reason, reason)!
+		app.published_ports = ['${web}:5432', ':80']
+		message := failure_of(fn [mut app] () ! {
+			up_action(mut app, ['alpine', 'a'])!
+		})
+		assert message.contains('already in use on myhost'), message
+		assert message.contains('`--publish :5432` lets drc pick'), message
+		assert os.read_lines(os.join_path(host.root, 'failures'))!.len == 2
+	})!
+}
+
+fn test_a_new_container_is_told_that_another_port_can_be_picked() {
+	with_host([], fn (host Host, mut app App) ! {
+		host.runs('drc-b', web)!
+		mut listener := net.listen_tcp(.ip, '127.0.0.1:${database}')!
+		host.refuses(both(database))!
+		mut messages := []string{}
+		for port in [web, database] {
+			app.published_ports = ['${port}:80']
+			messages << failure_of(fn [mut app] () ! {
+				up_action(mut app, ['alpine', 'a'])!
+			})
+		}
+		listener.close()!
+		assert messages[0].contains('already published by drc-b (`--publish :80` lets'), messages[0]
+		assert messages[1].contains('already in use on this machine'), messages[1]
+		assert messages[1].contains('(`--publish :80` lets'), messages[1]
+		// Not for a reason that another number would not change.
+		host.refuses(['broken 127.0.0.1:${database}'])!
+		other := failure_of(fn [mut app] () ! {
+			up_action(mut app, ['alpine', 'a'])!
+		})
+		assert other.contains('read from master failed') && !other.contains('--publish'), other
+	})!
 }
 
 fn test_only_a_new_container_is_removed_when_it_cannot_start() {

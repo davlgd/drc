@@ -139,6 +139,17 @@ pub fn is_port_taken(err IError) bool {
 	return message.contains('already allocated') || message.contains('address already in use')
 }
 
+// taken_port returns the port of the host that such a message names, or 0.
+pub fn taken_port(err IError) int {
+	message := err.msg()
+	for start in ['${loopback}:', 'bind port '] {
+		if message.contains(start) {
+			return message.all_after(start).int()
+		}
+	}
+	return 0
+}
+
 // start_container starts a created or stopped container. Starting one that is
 // already running is not an error.
 pub fn (c &Client) start_container(name string) ! {

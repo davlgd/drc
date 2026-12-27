@@ -16,6 +16,29 @@ struct PortFailure {
 	reason    string
 }
 
+// PortConflict is a port that a new container cannot have here, whereas it could have
+// another one.
+struct PortConflict {
+	Error
+	port   int
+	reason string
+}
+
+fn (c PortConflict) msg() string {
+	return c.reason
+}
+
+// with_way_out tells how to do without a port that was asked for and is taken. It is
+// for a new container: the ports of the others cannot change.
+fn with_way_out(err IError, asked []engine.Port) IError {
+	port := if err is PortConflict { err.port } else { 0 }
+	wanted := asked.filter(it.host == port)
+	if port == 0 || wanted.len == 0 {
+		return err
+	}
+	return error('${err.msg()} (`--publish :${wanted[0].container}` lets drc pick a free one)')
+}
+
 // concerns tells whether a command on a container has to speak of the failure. Those
 // of the other containers are left to `status`.
 fn (f PortFailure) concerns(container string) bool {
@@ -249,7 +272,10 @@ fn (mut a App) open_port(port int) ! {
 			if port in a.state.ports {
 				a.close_port(port)!
 			}
-			return error('port ${port} is already in use on this machine')
+			return PortConflict{
+				port:   port
+				reason: 'port ${port} is already in use on this machine'
+			}
 		}
 		mut ports := a.state.ports.filter(it != port)
 		ports << port
@@ -260,6 +286,12 @@ fn (mut a App) open_port(port int) ! {
 		// One of the two addresses may be open. It stays recorded if it cannot
 		// be closed.
 		a.close_port(port) or { return error('${reason}, and ${err.msg()}') }
+		if !tunnel.is_free(port) {
+			return PortConflict{
+				port:   port
+				reason: reason
+			}
+		}
 		return error(reason)
 	}
 }
@@ -304,7 +336,10 @@ fn (mut a App) reserve_ports(client &engine.Client, name string, asked []engine.
 	for container in a.published_containers(client)! {
 		for port in host_ports(container.ports) {
 			if port in known && container.name != name {
-				return error('port ${port} is already published by ${container.name}')
+				return PortConflict{
+					port:   port
+					reason: 'port ${port} is already published by ${container.name}'
+				}
 			}
 		}
 	}

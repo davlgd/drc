@@ -117,21 +117,31 @@ fn (mut a App) create(mut client engine.Client, name string, image string, asked
 	mut attempts := if asked.any(it.host == 0) { 3 } else { 1 }
 	for {
 		attempts--
-		mut ports := a.reserve_ports(client, name, asked)!
+		mut ports := a.reserve_ports(client, name, asked) or { return with_way_out(err, asked) }
 		client.ensure_image(image)!
 		// Another drc may have closed them during a long pull. One that drc had picked
 		// and that was taken since is picked again; one that was asked for fails again.
-		ports = a.reserve_ports(client, name, ports) or { a.reserve_ports(client, name, asked)! }
+		ports = a.reserve_ports(client, name, ports) or {
+			if ports == asked {
+				return with_way_out(err, asked)
+			}
+			a.reserve_ports(client, name, asked) or { return with_way_out(err, asked) }
+		}
 		id := client.create_container(name, image, keep_alive[..], ports)!
 		client.start_container(name) or {
 			if !engine.is_port_taken(err) {
 				return error('${err.msg()} (${name} was created but may not be running: ${removal(a.host, name)} removes it, to try again with something else)')
 			}
-			failure := a.start_failure(err)
+			taken := engine.taken_port(err)
+			failure := with_way_out(PortConflict{
+				port:   taken
+				reason: a.start_failure(err).msg()
+			}, asked)
 			client.discard_container(id) or {
 				return error('${failure.msg()}, and ${err.msg()} (${name} may still exist: unless another drc uses it, ${removal(a.host, name)} removes it)')
 			}
-			if attempts > 0 {
+			// Another number for the others would not help one that was asked for.
+			if attempts > 0 && (taken == 0 || !asked.any(it.host == taken)) {
 				continue
 			}
 			return failure

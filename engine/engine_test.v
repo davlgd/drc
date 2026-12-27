@@ -109,8 +109,10 @@ fn test_a_port_taken_on_the_host_is_told_from_the_other_failures() {
 		"pasta failed with exit code 1: Failed to bind port 8080 (Address already in use) for option '-t 127.0.0.1/8080-8080:80-80', exiting",
 	] {
 		assert is_port_taken(error(message)), message
+		assert taken_port(error(message)) == 8080, message
 	}
 	assert !is_port_taken(error('the container name "/drc-a" is already in use'))
+	assert taken_port(error('port is already allocated')) == 0
 }
 
 fn test_a_container_that_does_not_run_is_told_from_the_others() {
