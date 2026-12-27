@@ -37,6 +37,10 @@ while [ $# -gt 1 ]; do
 done
 echo "$operation $forward" >> "$root/requests"
 if [ "$operation" = cancel ]; then
+	if grep -qxF -- "stuck $forward" "$root/busy"; then
+		echo "mux_client_forward: read from master failed"
+		exit 255
+	fi
 	rm -f "$root/open/$forward"
 elif grep -qxF -- "$forward" "$root/busy"; then
 	echo "mux_client_forward: forwarding request failed: Port forwarding failed"
@@ -165,6 +169,16 @@ fn answer(root string, request string) (int, string) {
 		}
 		os.write_file(os.join_path(directory, path.all_after('name=')), 'created ${ports.join(' ')}') or {}
 		return 201, '{}'
+	}
+	if path.starts_with('/images/') {
+		// Another drc acts during the pull.
+		interlude := os.join_path(root, 'interlude')
+		if os.exists(interlude) {
+			mut other := state.load('myhost') or { return 500, '{}' }
+			other.ports = []
+			other.save() or { return 500, '{}' }
+			os.mv(interlude, os.join_path(root, 'busy')) or {}
+		}
 	}
 	if !path.starts_with('/containers/') {
 		return 200, '{}'
@@ -338,6 +352,73 @@ fn test_the_ports_of_a_tunnel_opened_by_an_older_drc_are_kept() {
 	})!
 }
 
+fn test_a_port_that_cannot_be_closed_stays_recorded() {
+	with_host([8080], fn (host Host, mut app App) ! {
+		host.refuses(['stuck 127.0.0.1:8080'])!
+		failures := app.sync_ports(client_of(app), [])!
+		assert failures.map(it.container) == ['']
+		assert failures[0].msg().contains('port 8080 is still open here'), failures[0].msg()
+		assert state.load('myhost')!.ports == [8080]
+	})!
+}
+
+fn test_up_does_not_succeed_when_ssh_ends_meanwhile() {
+	with_host([8080], fn (host Host, mut app App) ! {
+		// Neither opened again nor closed, so still recorded.
+		host.refuses(['broken 127.0.0.1:8080', 'stuck 127.0.0.1:8080'])!
+		host.has('drc-a', 'exited', 8080)!
+		app.published_ports = [8080]
+		message := failure_of(fn [mut app] () ! {
+			up_action(mut app, ['alpine', 'a'])!
+		})
+		assert message.contains('8080'), message
+		assert state.load('myhost')!.ports == [8080]
+	})!
+}
+
+fn test_a_port_lost_during_the_pull_stops_up_before_the_creation() {
+	with_host([], fn (host Host, mut app App) ! {
+		os.write_file(os.join_path(host.root, 'interlude'), 'broken 127.0.0.1:8080')!
+		app.published_ports = [8080]
+		message := failure_of(fn [mut app] () ! {
+			up_action(mut app, ['alpine', 'a'])!
+		})
+		assert message.contains('read from master failed'), message
+		assert !os.exists(os.join_path(host.root, 'containers', 'drc-a'))
+	})!
+}
+
+fn test_a_selected_container_publishes_ports_too() {
+	with_host([], fn (host Host, mut app App) ! {
+		app.published_ports = [8080]
+		up_action(mut app, ['alpine', 'a'])!
+		mut other := new_app('myhost')!
+		other.selection = Selection{'drc-b', container_variable}
+		other.published_ports = [5432]
+		up_action(mut other, ['alpine'])!
+		assert host.open() == both(8080, 5432)
+		assert state.load('myhost')!.container == 'drc-a'
+	})!
+}
+
+fn test_the_next_command_opens_the_ports_that_an_interrupted_one_left() {
+	with_host([], fn (host Host, mut app App) ! {
+		host.runs('drc-a', 8080)!
+		app.state.ports_pending = true
+		app.state.save()!
+		app.connect()!
+		assert host.open() == both(8080)
+		assert !state.load('myhost')!.ports_pending
+	})!
+}
+
+fn test_a_port_that_is_only_recorded_is_not_open() {
+	port, mut listener := taken(.ip, '127.0.0.1')!
+	assert tunnel.is_open(port)
+	listener.close()!
+	assert !tunnel.is_open(port)
+}
+
 fn test_enter_opens_the_ports_of_a_container_that_had_stopped() {
 	with_host([], fn (host Host, mut app App) ! {
 		host.has('drc-a', 'exited', 8080)!
@@ -367,13 +448,19 @@ fn test_a_port_is_refused_when_another_program_has_half_of_it() {
 		// `localhost` would lead to that program.
 		port, mut listener := taken(.ip6, '[::1]') or { return }
 		host.refuses(['[::1]:${port}'])!
-		message := failure_of(fn [mut app, port] () ! {
-			app.open_port(port)!
-		})
+		// Seen before ssh is asked or, for a port already recorded, once ssh has
+		// refused it.
+		for recorded in [[]int{}, [port]] {
+			app.state.ports = recorded
+			app.state.save()!
+			message := failure_of(fn [mut app, port] () ! {
+				app.open_port(port)!
+			})
+			assert message.contains('already in use'), message
+			assert host.open() == []
+			assert state.load('myhost')!.ports == []
+		}
 		listener.close()!
-		assert message.contains('already in use'), message
-		assert host.open() == []
-		assert app.state.ports == []
 	})!
 }
 
@@ -442,6 +529,7 @@ fn test_the_ports_come_back_with_the_tunnel() {
 		app.connect()!
 		assert host.open() == both(8080)
 		assert state.load('myhost')!.ports == [8080]
+		assert !state.load('myhost')!.ports_pending
 
 		// A tunnel that no state names any more would keep them.
 		lost := state.load('myhost')!.pid
@@ -469,8 +557,11 @@ fn test_a_container_without_ports_does_not_wait_for_the_lock() {
 			turn.release()
 		}
 		app.selection = Selection{'drc-c', container_variable}
+		watch := time.new_stopwatch()
 		remove_action(mut app, [])!
 		up_action(mut app, ['alpine'])!
+		// A lock that is not obtained is only a warning for both of them.
+		assert watch.elapsed() < 30 * time.second
 		assert host.was_asked_nothing()
 	})!
 }

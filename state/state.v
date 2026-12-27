@@ -36,6 +36,9 @@ pub mut:
 	container string
 	// ports are those that the tunnel held by pid forwards here.
 	ports []int
+	// ports_pending is set until a new tunnel forwards the ports of the
+	// containers, in case the drc that opened it is stopped before that.
+	ports_pending bool
 mut:
 	path string @[json: '-']
 	// local_socket is the forwarded socket for this host. It lives beside the

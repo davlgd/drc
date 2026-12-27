@@ -43,9 +43,8 @@ fn up_action(mut app App, args []string) !int {
 		eprintln('drc: ${note}')
 	}
 
-	is_checked := app.announce_ports(client, name, own)
 	// The ports asked for are part of what `up` promises.
-	unreachable := ports.filter(!is_checked || it !in app.state.ports)
+	unreachable := app.announce_ports(client, name, own).filter(it in ports)
 	if unreachable.len > 0 {
 		return error('${name} was started, but not everything it publishes is reachable here: ${join_ports(unreachable)}')
 	}
@@ -65,6 +64,8 @@ fn (mut a App) start(mut client engine.Client, name string, image string, ports 
 	if existing.image == '' {
 		a.reserve_ports(client, name, ports)!
 		client.ensure_image(image)!
+		// Another drc may have closed them during a long pull.
+		a.reserve_ports(client, name, ports)!
 		client.create_container(name, image, keep_alive[..], ports)!
 		client.start_container(name)!
 		return ports
@@ -83,16 +84,19 @@ fn (mut a App) start(mut client engine.Client, name string, image string, ports 
 
 // announce_ports updates the ports after a change to a container that has the
 // ports `own`, and says on stderr which of them do not answer here. Those of the
-// other containers are left to `status`. It returns false when nothing is known.
-fn (mut a App) announce_ports(client &engine.Client, name string, own []int) bool {
+// other containers are left to `status`. It returns the ones that are not known to
+// answer.
+fn (mut a App) announce_ports(client &engine.Client, name string, own []int) []int {
 	failures := a.sync_ports(client, own) or {
 		eprintln('drc: the published ports are not up to date here: ${err.msg()}')
-		return false
+		return own
 	}
 	for failure in failures.filter(it.container in ['', name]) {
 		eprintln('drc: ${failure.msg()}')
 	}
-	return true
+	// One that failed may still be recorded, when it could not be closed.
+	failed := failures.map(it.port)
+	return own.filter(it in failed || it !in a.state.ports)
 }
 
 // up_notes says where the next commands go when that may surprise: this client,
@@ -266,7 +270,10 @@ fn status_action(mut app App, _args []string) !int {
 		return 0
 	}
 	println('engine     ${engine_name(app.state.socket)} ${engine_version}')
-	for line in published_lines(app.host, published_containers(client)!, app.state.ports) {
+	// A port is recorded before it is opened, so an interrupted drc may have left
+	// one that nothing listens on.
+	forwarded := app.state.ports.filter(tunnel.is_open(it))
+	for line in published_lines(app.host, published_containers(client)!, forwarded) {
 		println('published  ${line}')
 	}
 	return 0
@@ -326,12 +333,12 @@ fn doctor_action(mut app App, _args []string) !int {
 			report_success('ssh reaches the host')
 			return report_failure('engine socket found', err.msg(), 'on ${app.host}, run `systemctl --user enable --now podman.socket`, or start Docker')
 		}
-		return report_failure('ssh reaches the host', err.msg(), 'check `ssh ${app.host}` and your ~/.ssh/config')
+		return report_failure('ssh reaches the host', err.msg(), 'check `ssh -S none ${app.host}` and your ~/.ssh/config')
 	}
 	report_success('ssh reaches the host')
 
 	mut client := app.connect() or {
-		return report_failure('engine reachable through ${engine_socket}', err.msg(), 'check that `ssh ${app.host}` can forward a socket, and that on ${app.host} the engine socket is enabled: systemctl --user enable --now podman.socket, or start Docker')
+		return report_failure('engine reachable through ${engine_socket}', err.msg(), 'check that `ssh -S none ${app.host}` can forward a socket, and that on ${app.host} the engine socket is enabled: systemctl --user enable --now podman.socket, or start Docker')
 	}
 	report_success('engine reachable through ${engine_socket}')
 

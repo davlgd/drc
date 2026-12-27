@@ -59,6 +59,13 @@ pub fn is_answered(port int) bool {
 	return false
 }
 
+// is_open tells whether something listens on a port of this machine. Unlike
+// is_answered, it does not reach the container behind a forward.
+pub fn is_open(port int) bool {
+	return bind_error(ipv4_loopback, port) == C.EADDRINUSE
+		|| bind_error(ipv6_loopback, port) == C.EADDRINUSE
+}
+
 // bind_error tells what prevents a program from listening on a port of this
 // machine, as an errno, or 0 when nothing does.
 fn bind_error(address string, port int) int {

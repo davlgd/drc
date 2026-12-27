@@ -72,9 +72,11 @@ pub fn discover_socket(host string) !string {
 //
 // No local shell is involved: the probe reaches ssh as one argument, and the
 // remote shell is the only one that evaluates it. `-n` keeps ssh from
-// consuming the input meant for the command that follows.
+// consuming the input meant for the command that follows. `-S none` sets aside a
+// connection kept open by ControlMaster: the tunnel does not use it either, and
+// succeeding here only thanks to it would hide why the tunnel then fails.
 fn probe_command(ssh string, host string) []string {
-	return [ssh, '-n', '--', host, socket_probe]
+	return [ssh, '-n', '-S', 'none', '--', host, socket_probe]
 }
 
 // found_socket extracts the answer of the probe from what ssh printed.

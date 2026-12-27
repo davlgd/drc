@@ -9,7 +9,7 @@ $ v test .
 $ v fmt -verify . && v vet .
 ```
 
-Run `v -prod .` as well as `v test .` before pushing: the tests exercise the pure decisions, the archive format and the engine's guards, and a compile error in the command tree would not show up in the test summary alone.
+Run `v -prod .` as well as `v test .` before pushing: the tests exercise the pure decisions, the archive format, the engine's guards, and the commands that change ports against a fake ssh and a fake engine, and a compile error in the command tree would not show up in the test summary alone. The fake ssh needs `sh` and `perl`.
 
 ## Layout
 

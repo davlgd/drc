@@ -121,6 +121,10 @@ fn (mut a App) change_ports(client &engine.Client, own []int) ![]PortFailure {
 			a.open_port(port) or { failures << PortFailure{container.name, port, err.msg()} }
 		}
 	}
+	if a.state.ports_pending {
+		a.state.ports_pending = false
+		a.state.save()!
+	}
 	return failures
 }
 
@@ -148,8 +152,8 @@ fn (mut a App) close_port(port int) ! {
 }
 
 // reserve_ports opens the ports of a container that `up` is about to start, so
-// that one that is taken stops it before anything is created. The next
-// sync_ports closes them again if the container never runs.
+// that one that is taken stops it before anything is created. Until the container
+// runs, the sync_ports of any drc closes them again.
 fn (mut a App) reserve_ports(client &engine.Client, name string, ports []int) ! {
 	if ports.len == 0 {
 		return

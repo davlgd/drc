@@ -76,6 +76,7 @@ fn test_the_probe_leaves_the_input_alone_and_the_host_out_of_the_options() {
 	command := probe_command('/usr/bin/ssh', '-oProxyCommand=true')
 	options := command[1..command.index('--')]
 	assert '-n' in options
+	assert options[options.index('-S') + 1] == 'none'
 	assert command[options.len + 2..] == ['-oProxyCommand=true', socket_probe]
 }
 

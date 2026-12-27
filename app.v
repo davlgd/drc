@@ -75,8 +75,29 @@ fn (mut a App) connect() !engine.Client {
 		}
 	}
 
+	if a.state.ports_pending {
+		a.open_pending_ports(client) or {
+			eprintln('drc: the published ports are not reachable here: ${err.msg()}')
+		}
+	}
+
 	a.client = client
 	return client
+}
+
+// open_pending_ports opens the ports of a new tunnel, unless another drc has just
+// done so.
+fn (mut a App) open_pending_ports(client &engine.Client) ! {
+	turn := a.state.acquire(a.host)!
+	defer {
+		turn.release()
+	}
+	a.reload()!
+	if a.state.ports_pending {
+		for failure in a.change_ports(client, [])! {
+			eprintln('drc: ${failure.msg()}')
+		}
+	}
 }
 
 // open_tunnel opens a tunnel in place of the one this drc knows.
@@ -108,17 +129,6 @@ fn (mut a App) open_tunnel() ! {
 		tunnel.close(pid)
 		return err
 	}
-
-	client := engine.new(a.state.local_socket())
-	// `connect` says why an engine does not answer.
-	client.ping() or { return }
-	failures := a.change_ports(client, []) or {
-		eprintln('drc: the published ports are not reachable here: ${err.msg()}')
-		return
-	}
-	for failure in failures {
-		eprintln('drc: ${failure.msg()}')
-	}
 }
 
 // opened_by_another tells whether the recorded tunnel can be used instead of
@@ -135,6 +145,7 @@ fn (mut a App) record_tunnel(pid int, socket string) ! {
 	a.state.pid = pid
 	a.state.socket = socket
 	a.state.ports = []
+	a.state.ports_pending = true
 	a.state.save()!
 }
 
@@ -154,6 +165,7 @@ fn (mut a App) forget_tunnel(pid int) ! {
 	if pid != 0 && a.state.pid == pid {
 		a.state.pid = 0
 		a.state.ports = []
+		a.state.ports_pending = false
 		a.state.save()!
 	}
 }
