@@ -12,23 +12,34 @@ const container_marker = ':'
 // column_gap is the space between two columns of `ls` output.
 const column_gap = 3
 
-// up creates or restarts the session container and makes it current.
+// up_action creates or restarts a container and makes it the session one, unless
+// it was selected: a client that selects its container leaves alone everything
+// the others rely on.
 fn up_action(mut app App, args []string) !int {
-	ports := app.published_ports
-	// The forwards are arguments to ssh, so a change in the published set
-	// means a new tunnel. Recorded before connecting, so the one opened below
-	// already carries them.
-	if ports != app.state.ports {
-		app.reopen_with_ports(ports)!
-	}
 	image := qualify_image(args[0])
-	name := if args.len > 1 { managed_name(args[1])! } else { container_name(image)! }
+	mut name := app.selection.named(args[1..])!
+	if name == '' {
+		name = container_name(image)!
+	}
+
+	ports := app.published_ports
+	if app.selection.name == '' {
+		// The forwards are arguments to ssh, so a change in the published set
+		// means a new tunnel. Recorded before connecting, so the one opened
+		// below already carries them.
+		if ports != app.state.ports {
+			app.reopen_with_ports(ports)!
+		}
+	} else if ports.len > 0 {
+		// It would interrupt what the others are running.
+		return error('--publish reopens the tunnel that every client of ${app.host} shares, so it does not work with a container selected by ${app.selection.origin}')
+	}
 
 	mut client := app.connect()!
 	// Recorded as soon as the host has proved reachable, not at the end: a
 	// failure below would otherwise leave `status` and `doctor` unable to say
 	// which host was being worked on.
-	state.set_current_host(app.host)!
+	app.remember_host()!
 
 	// A container that already exists is reused, but only if it came from the
 	// image being asked for. Otherwise `drc up debian build` would report a
@@ -42,32 +53,53 @@ fn up_action(mut app App, args []string) !int {
 	}
 	client.start_container(name)!
 
-	app.state.container = name
-	app.state.ports = ports
-	app.state.save()!
+	previous := app.move_session(name, ports)!
 
 	println('${name} (${image}) ready on ${app.host}')
+	for note in up_notes(app.selection, name, previous, app.host, resolve_host('')) {
+		eprintln('drc: ${note}')
+	}
 	return 0
 }
 
-// exec_action runs a command in the session container, arguments untouched.
+// up_notes says where the next commands go when that may surprise: this client,
+// or the others that share the session.
+fn up_notes(selection Selection, name string, session string, host string, default_host string) []string {
+	if selection.name == '' {
+		if session == '' || session == name {
+			return []
+		}
+		return ['session moved from ${session} to ${name}']
+	}
+
+	mut notes := []string{}
+	if selection.name != name {
+		notes << 'commands still go to ${selection.name}, because of ${selection.origin}'
+	}
+	if default_host != host {
+		notes << 'commands still go to ${default_host} by default: for ${host}, pass --host or set DRC_HOST'
+	}
+	return notes
+}
+
+// exec_action runs a command in the target container, arguments untouched.
 fn exec_action(mut app App, args []string) !int {
 	return app.exec(args)
 }
 
-// shell_action runs a shell line in the session container. It takes exactly
+// shell_action runs a shell line in the target container. It takes exactly
 // one operand: joining several would silently collapse the spacing and
 // quoting the caller's shell had already resolved.
 fn shell_action(mut app App, args []string) !int {
 	return app.exec(['sh', '-c', args[0]])
 }
 
-// exec runs a command in the session container and mirrors its exit code.
+// exec runs a command in the target container and mirrors its exit code.
 fn (mut a App) exec(command []string) !int {
 	// Looked at first: opening the tunnel would reuse the descriptor of a
 	// standard input that is closed.
 	stdin := redirected_stdin()
-	container := a.session_container()!
+	container := a.target_container()!
 	mut client := a.connect()!
 
 	return client.exec(container, engine.ExecOptions{
@@ -76,7 +108,7 @@ fn (mut a App) exec(command []string) !int {
 	})
 }
 
-// copy_action copies between the local machine and the session container.
+// copy_action copies between the local machine and the target container.
 // Exactly one side must be prefixed with ":".
 fn copy_action(mut app App, args []string) !int {
 	source, destination := args[0], args[1]
@@ -86,7 +118,7 @@ fn copy_action(mut app App, args []string) !int {
 		return error('exactly one path must start with ":", as in `drc cp ./run.sh :/tmp/`')
 	}
 
-	container := app.session_container()!
+	container := app.target_container()!
 	mut client := app.connect()!
 
 	if to_container {
@@ -110,13 +142,13 @@ fn skipped_symlinks(source string, count int) string {
 	return 'drc: skipped ${symlinks} in ${source}'
 }
 
-// enter_action opens an interactive shell in the session container.
+// enter_action opens an interactive shell in the target container.
 //
 // Unlike every other verb this one goes through ssh rather than the API: a
 // real terminal needs raw mode and window-resize handling, and the ssh client
 // already does both correctly on every platform.
 fn enter_action(mut app App, _args []string) !int {
-	container := app.session_container()!
+	container := app.target_container()!
 	if !is_safe_name(container) {
 		return error('refusing to open a shell for container name `${container}`')
 	}
@@ -154,11 +186,23 @@ fn list_action(mut app App, _args []string) !int {
 
 	mut rows := [['NAME', 'IMAGE', 'STATUS']]
 	for container in containers {
-		marker := if container.name == app.state.container { '  (session)' } else { '' }
+		marker := list_marker(container.name, app.state.container, app.selection.name)
 		rows << [container.name, container.image, container.status + marker]
 	}
 	print_table(rows)
 	return 0
+}
+
+// list_marker tells which containers commands may go to.
+fn list_marker(name string, session string, selected string) string {
+	mut roles := []string{}
+	if name == session {
+		roles << 'session'
+	}
+	if name == selected {
+		roles << 'selected'
+	}
+	return if roles.len > 0 { '  (${roles.join(', ')})' } else { '' }
 }
 
 // status_action summarises what drc currently holds for this host.
@@ -167,6 +211,9 @@ fn status_action(mut app App, _args []string) !int {
 	println('host       ${app.host}')
 	println('state      ${state.directory() or { '?' }}')
 	println('session    ${container}')
+	if app.selection.name != '' {
+		println('selected   ${app.selection.name} (${app.selection.origin})')
+	}
 	if app.state.ports.len > 0 {
 		published := app.state.ports.map(it.str()).join(', ')
 		println('published  ${published} — reachable on localhost here')
@@ -191,19 +238,19 @@ fn status_action(mut app App, _args []string) !int {
 	return 0
 }
 
-// remove_action deletes a container, defaulting to the session one.
+// remove_action deletes a container, defaulting to the target one.
 fn remove_action(mut app App, args []string) !int {
 	// Only drc's own containers may be removed. Without this, a mistyped
 	// name would force-delete something the user runs for other reasons.
-	name := if args.len > 0 { managed_name(args[0])! } else { app.session_container()! }
+	mut name := app.selection.named(args)!
+	if name == '' {
+		name = app.target_container()!
+	}
 
 	mut client := app.connect()!
 	client.remove_container(name)!
 
-	if app.state.container == name {
-		app.state.container = ''
-		app.state.save()!
-	}
+	app.forget_container(name)!
 	println('${name} removed')
 	return 0
 }
@@ -213,8 +260,7 @@ fn remove_action(mut app App, args []string) !int {
 fn down_action(mut app App, _args []string) !int {
 	closed := tunnel.close_all(app.host, app.state.local_socket(), app.state.pid)
 
-	app.state.pid = 0
-	app.state.save()!
+	app.forget_tunnel()!
 
 	match closed {
 		0 { println('no tunnel to ${app.host} was open') }

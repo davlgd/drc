@@ -14,7 +14,7 @@ fn main() {
 	mut drc := drc_command()
 	// Checked before parsing: `cli` would consume the next argument as the
 	// flag's value, and a forgotten host name silently eats the command.
-	check_host_argument(os.args[1..]) or { fail(err) }
+	check_global_flags(os.args[1..]) or { fail(err) }
 	check_verb(os.args[1..]) or { fail(err) }
 	drc.setup()
 	drc.parse(os.args)
@@ -39,6 +39,7 @@ them: stdout and stderr stay apart, and exit codes come back intact.'
 			'drc sh "apk add --quiet curl && curl -sI example.com | head -1"',
 			'drc cp ./build.sh :/tmp/',
 			'drc cp :/tmp/report.txt ./',
+			'drc --container gnu x cat /etc/os-release',
 			'echo "print(1)" | drc x sh -c "cat > /tmp/one.py"',
 		]
 		learn_more:    'Choosing the host, in order of precedence:
@@ -46,9 +47,17 @@ them: stdout and stderr stay apart, and exit codes come back intact.'
   DRC_HOST       for this shell
   last `drc up`  remembered in ~/.drc/current-host
 
-The flag comes before the operands. It may sit either side of the verb,
+Choosing the container, in order of precedence:
+  --container <name>       for this invocation (also --container=<name>)
+  DRC_CONTAINER  for this shell
+  last `drc up`  the session, shared by everything that uses the host
+
+With one of the first two, `up` leaves the session and the remembered host as
+they are, and does not take `--publish`.
+
+Both flags come before the operands. They may sit either side of the verb,
 except for `x` (or `exec`) and `sh`: those two forward every argument to the
-container, `--host` included, so it has to come before the verb there.
+container, `--host` included, so they have to come before the verb there.
 
 Distributions:
   alpine, debian, ubuntu, fedora, rockylinux and any other Docker Hub
@@ -67,6 +76,12 @@ what to fix.'
 		abbrev:      'H'
 		global:      true
 		description: 'SSH host running the container engine'
+	})
+	drc.add_flag(Flag{
+		flag:        .string
+		name:        'container'
+		global:      true
+		description: 'Container to act on, instead of the session one'
 	})
 
 	// `up` is built separately because it is the only command with a flag of
@@ -140,7 +155,7 @@ what to fix.'
 		Command{
 			name:        'rm'
 			usage:       '[name]'
-			description: '[name] — remove a container (the session one)'
+			description: '[name] — remove a container (the current one)'
 			execute:     fn (cmd Command) ! {
 				dispatch(cmd, 0, 1, remove_action)
 			}

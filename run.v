@@ -22,42 +22,80 @@ fn dispatch(cmd Command, min int, max int, action Action) {
 	// The misplaced flag is diagnosed first: `drc up alpine --host myhost`
 	// also has one operand too many, and saying so would hide the real
 	// mistake.
-	if misplaced := misplaced_host_flag(cmd) {
-		fail(error('${misplaced} must come before the operands, as in `${cmd.full_name()} ${misplaced} <ssh-host> ${cmd.usage}`'))
+	if misplaced := misplaced_flag(cmd) {
+		placeholder := if flag := global_flag(misplaced) { flag.placeholder } else { '' }
+		fail(error('${misplaced} must come before the operands, as in `${cmd.full_name()} ${misplaced} ${placeholder} ${cmd.usage}`'))
 	}
 	if cmd.args.len < min || (max != unbounded && cmd.args.len > max) {
 		fail(error('usage: ${cmd.full_name()} ${cmd.usage}'))
 	}
 
 	host := cmd.flags.get_string('host') or { '' }
+	container := cmd.flags.get_string('container') or { '' }
+	selection := select_container(container) or { fail(err) }
 	mut app := new_app(resolve_host(host)) or { fail(err) }
+	app.selection = selection
 	// Only `up` declares this flag; everywhere else the list is empty.
 	app.published_ports = cmd.flags.get_ints('publish') or { [] }
 	code := action(mut app, cmd.args) or { fail(err) }
 	exit(code)
 }
 
-// misplaced_host_flag catches the natural but wrong `drc up alpine --host
-// x`. `cli` stops reading flags at the first operand, so a trailing one would
-// silently be taken for a container name.
-fn misplaced_host_flag(cmd Command) ?string {
+// GlobalFlag is a flag that says where a command goes. A value that is missing
+// or misread would send it elsewhere, so these flags are checked before `cli`
+// parses anything.
+struct GlobalFlag {
+	spellings   []string
+	target      string // what the value names
+	value       string // what the flag needs, in an error message
+	placeholder string
+}
+
+const global_flags = [
+	GlobalFlag{
+		spellings:   ['--host', '-H']
+		target:      'host'
+		value:       'an ssh host name'
+		placeholder: '<ssh-host>'
+	},
+	GlobalFlag{
+		spellings:   [container_flag]
+		target:      'container'
+		value:       'a container name'
+		placeholder: '<name>'
+	},
+]!
+
+// global_flag recognises every way to write one of these flags, its value
+// attached or not.
+fn global_flag(argument string) ?GlobalFlag {
+	for flag in global_flags {
+		if argument.all_before('=') in flag.spellings {
+			return flag
+		}
+	}
+	return none
+}
+
+fn is_global_flag(argument string) bool {
+	return global_flag(argument) != none
+}
+
+// misplaced_flag catches the natural but wrong `drc up alpine --host x`. `cli`
+// stops reading flags at the first operand, so a trailing one would silently
+// be taken for a container name.
+fn misplaced_flag(cmd Command) ?string {
 	// Verbs that forward their arguments are exempt: there, `--host` is the
 	// container command's business, not ours.
 	if cmd.disable_flags {
 		return none
 	}
 	for argument in cmd.args {
-		if is_host_flag(argument) {
+		if is_global_flag(argument) {
 			return argument.all_before('=')
 		}
 	}
 	return none
-}
-
-// is_host_flag recognises every way to write the flag, its value attached or
-// not.
-fn is_host_flag(argument string) bool {
-	return argument.all_before('=') in ['--host', '-H']
 }
 
 // spellings returns every word that calls one of the commands: their names
@@ -77,11 +115,12 @@ fn verbs() []string {
 }
 
 // verb_index finds the verb: the first word that is neither a flag nor the
-// value of `--host`. In `rm exec`, `exec` is a container.
+// value of a global flag. In `rm exec`, `exec` is a container.
 fn verb_index(arguments []string) ?int {
 	for index, argument in arguments {
-		is_host_value := index > 0 && arguments[index - 1] in ['--host', '-H']
-		if !is_host_value && !argument.starts_with('-') {
+		before := if index > 0 { arguments[index - 1] } else { '' }
+		is_flag_value := is_global_flag(before) && !before.contains('=')
+		if !is_flag_value && !argument.starts_with('-') {
 			return index
 		}
 	}
@@ -98,7 +137,7 @@ fn check_verb(arguments []string) ! {
 	}
 	// In `drc -p 8080 up`, the mistake is the flag and not its value.
 	before := if index > 0 { arguments[index - 1] } else { '' }
-	if before.starts_with('-') && !is_host_flag(before) {
+	if before.starts_with('-') && !is_global_flag(before) {
 		return error('unknown command `${arguments[index]}`, or misplaced flag `${before}` before it (try `drc help`)')
 	}
 	return error('unknown command `${arguments[index]}` (try `drc help`)')
@@ -148,12 +187,13 @@ fn print_help(cmd Command) ! {
 	print(root.help_message())
 }
 
-// check_host_argument refuses a `--host` whose value is missing, empty, or is
-// really the command the user meant to run. `drc --host ls` would otherwise
-// take `ls` for a host name, leave no command behind, and print the help
-// screen with no hint of what went wrong. An empty value, as an unset variable
-// leaves, would silently act on the host used last.
-fn check_host_argument(arguments []string) ! {
+// check_global_flags refuses a `--host` or a `--container` whose value is
+// missing, empty, or is really the command the user meant to run. `drc --host
+// ls` would otherwise take `ls` for a host name, leave no command behind, and
+// print the help screen with no hint of what went wrong. An empty value, as an
+// unset variable leaves, would silently act on the host or the container used
+// last.
+fn check_global_flags(arguments []string) ! {
 	pass_through := spellings(drc_command().commands.filter(it.disable_flags))
 	verb := verb_index(arguments) or { -1 }
 
@@ -162,33 +202,36 @@ fn check_host_argument(arguments []string) ! {
 			// A verb that forwards its arguments cannot read the flag, and
 			// would hand `--host` to the container as a command. Nobody
 			// means that.
-			if index + 1 < arguments.len && is_host_flag(arguments[index + 1]) {
-				return error('`${argument}` passes everything to the container, --host included: put it before the verb, as in `drc --host <ssh-host> ${argument} ...`')
-			}
+			next := arguments[index + 1] or { return }
 			// Everything else belongs to the container, `--host` included.
-			return
+			flag := global_flag(next) or { return }
+			spelling := next.all_before('=')
+			return error('`${argument}` passes everything to the container, ${spelling} included: put it before the verb, as in `drc ${spelling} ${flag.placeholder} ${argument} ...`')
 		}
-		if !is_host_flag(argument) {
-			continue
-		}
-		flag := argument.all_before('=')
-		attached := argument != flag
+		flag := global_flag(argument) or { continue }
+		spelling := argument.all_before('=')
+		attached := argument != spelling
 		if !attached && index + 1 == arguments.len {
-			return error('${flag} needs an ssh host name')
+			return error('${spelling} needs ${flag.value}')
 		}
 		value := if attached { argument.all_after_first('=') } else { arguments[index + 1] }
 		if value == '' {
-			return error('${flag} needs an ssh host name, not an empty value')
+			return error('${spelling} needs ${flag.value}, not an empty value')
 		}
-		// An attached value can only be meant for the flag.
+		// An attached value can only be meant for the flag. The `cli` of V 0.5.3
+		// cuts it at the second `=`, and `--container==gnu` would reach drc as
+		// no container at all.
 		if attached {
+			if value.contains('=') {
+				return error('${spelling} needs ${flag.value}, not `${value}`')
+			}
 			continue
 		}
 		if value in verbs() {
-			return error('${flag} needs an ssh host name, not `${value}` (for a host with that name, write ${flag}=${value})')
+			return error('${spelling} needs ${flag.value}, not `${value}` (for a ${flag.target} with that name, write ${spelling}=${value})')
 		}
 		if value.starts_with('-') {
-			return error('${flag} needs an ssh host name, not `${value}`')
+			return error('${spelling} needs ${flag.value}, not `${value}`')
 		}
 	}
 }

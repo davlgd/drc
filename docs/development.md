@@ -27,6 +27,6 @@ The command line is built on V's standard `cli` module, in POSIX mode so long fl
 
 ## CI
 
-GitHub Actions runs formatting, vetting, tests and an optimised build on Linux and macOS, against the latest V. It then runs the binary to check that it refuses an unknown command and an empty host. A separate job runs the tests and the build with V 0.5.3, the oldest version supported. Publishing a release builds binaries for linux/x86_64, linux/aarch64 and darwin/arm64, with SHA-256 and SHA-512 sums.
+GitHub Actions runs formatting, vetting, tests and an optimised build on Linux and macOS, against the latest V. It then runs the binary to check that it refuses an unknown command, and a host or a container that is empty, misplaced or invalid, and that a selected container is taken into account. A separate job runs the tests and the build with V 0.5.3, the oldest version supported. Publishing a release builds binaries for linux/x86_64, linux/aarch64 and darwin/arm64, with SHA-256 and SHA-512 sums.
 
 `v vet` exits 0 even when it prints an error, so the CI step tests its output rather than its status.

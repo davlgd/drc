@@ -4,7 +4,7 @@ What drc does not do, and what is known to be imperfect. Everything here has bee
 
 ## By design
 
-- **One container per host at a time is the session.** Others can exist and are listed by `ls`, but commands go to the one `up` last created. There is no compose, no pods, no volumes, no networks.
+- **One container per host at a time is the session**, shared by everything that uses the host. It is only the default: `--container` or `DRC_CONTAINER` selects another. There is no compose, no pods, no volumes, no networks.
 - **Unix only.** macOS, Linux and the BSDs on your side; the remote host must be Linux with a container engine socket.
 - **`enter` is not the point.** It shells out to `ssh -t` and hands the terminal to the engine's CLI. If you want to live in a remote container, Distrobox is far nicer.
 
@@ -20,7 +20,7 @@ What drc does not do, and what is known to be imperfect. Everything here has bee
   The writer in `ustar/` is correct: archives it produces are read without complaint by GNU tar, bsdtar, Python's `tarfile` and Go's `archive/tar`.
 - **`cp` out of a container takes a backslash in a name for a directory separator.** V's path functions turn it into a slash. A file named `a\b` lands in `a/b`, and replaces a file already there.
 - **A wedged engine hangs the command.** drc sets no time limit, because it cannot tell a wedged engine from a slow one. `drc down` is the way out.
-- **The published-port set belongs to `up`.** Forwards are arguments to `ssh`, so changing them reopens the tunnel; there is no command to add a port to a running session.
+- **The published-port set belongs to `up`.** Forwards are arguments to `ssh`, so changing them reopens the tunnel, which interrupts the commands that other clients are running on the host. There is no command to add a port to a running session, and `--publish` is refused with a selected container.
 
 ## Not limitations, but worth knowing
 

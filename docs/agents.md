@@ -14,6 +14,22 @@ That second figure is dominated by the engine's own `exec`, which costs the same
 
 Fast enough that an agent can create a container per task and throw it away, rather than accumulating state it has to reason about.
 
+## A container of its own
+
+By default, commands go to the session container of the host, which any `up` can move. Two agents working on the same host would send commands to each other's container.
+
+Setting `DRC_CONTAINER` once avoids it. `up`, `x`, `sh`, `cp`, `enter` and `rm` then all act on that container, whatever the others do:
+
+```console
+$ export DRC_HOST=myhost DRC_CONTAINER=task-42
+$ drc up debian
+drc-task-42 (docker.io/library/debian) ready on myhost
+$ drc x make test
+$ drc rm
+```
+
+An agent whose commands each start in a new shell passes `--container task-42` instead.
+
 ## Faithful arguments
 
 An agent composes commands programmatically, from strings it did not write. A tool that lets a remote shell re-parse them will eventually corrupt one — silently — and the agent will reason on the result.

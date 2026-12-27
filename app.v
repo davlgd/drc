@@ -1,6 +1,7 @@
 module main
 
 import engine
+import os
 import state
 import tunnel
 
@@ -31,6 +32,7 @@ struct App {
 mut:
 	published_ports []int
 	host            string
+	selection       Selection
 	state           state.State
 	client          ?engine.Client
 }
@@ -83,13 +85,14 @@ fn (mut a App) open_tunnel() ! {
 		tunnel.close(a.state.pid)
 	}
 
-	if a.state.socket == '' {
-		a.state.socket = tunnel.discover_socket(a.host)!
+	socket := if a.state.socket == '' {
+		tunnel.discover_socket(a.host)!
+	} else {
+		a.state.socket
 	}
-
-	pid := tunnel.open(a.host, a.state.local_socket(), a.state.socket, a.state.ports)!
-	a.state.pid = pid
-	a.state.save() or {
+	ports := a.state.ports.clone()
+	pid := tunnel.open(a.host, a.state.local_socket(), socket, ports)!
+	a.record_tunnel(pid, socket, ports) or {
 		// The tunnel is open but nothing records it; closing it now is better
 		// than leaving one nobody can name.
 		tunnel.close(pid)
@@ -97,9 +100,26 @@ fn (mut a App) open_tunnel() ! {
 	}
 }
 
+fn (mut a App) record_tunnel(pid int, socket string, ports []int) ! {
+	a.reload()!
+	a.state.pid = pid
+	a.state.socket = socket
+	a.state.ports = ports
+	a.state.save()!
+}
+
+// reload reads the state again. It is called right before changing it, because
+// another drc may have done so meanwhile: pulling an image takes long enough
+// for the session to move, and writing back what was read at the start would
+// silently move it again.
+fn (mut a App) reload() ! {
+	a.state = state.load(a.host)!
+}
+
 // reopen_with_ports records a new set of published ports and drops the
 // tunnel, so the next connection forwards them.
 fn (mut a App) reopen_with_ports(ports []int) ! {
+	a.reload()!
 	if a.state.pid != 0 && tunnel.is_ours(a.state.pid, a.host, a.state.local_socket()) {
 		tunnel.close(a.state.pid)
 	}
@@ -109,8 +129,50 @@ fn (mut a App) reopen_with_ports(ports []int) ! {
 	a.state.save()!
 }
 
-// session_container returns the container commands are sent to.
-fn (a &App) session_container() !string {
+// forget_tunnel records that the tunnel is closed.
+fn (mut a App) forget_tunnel() ! {
+	a.reload()!
+	a.state.pid = 0
+	a.state.save()!
+}
+
+// remember_host makes the host the default one, unless a container is selected:
+// other clients may rely on the default. Without any, there is nothing to
+// protect.
+fn (a &App) remember_host() ! {
+	if a.selection.name == '' || state.current_host() == '' {
+		state.set_current_host(a.host)!
+	}
+}
+
+// move_session makes a container the session one, unless a container is
+// selected. It returns the one that was.
+fn (mut a App) move_session(name string, ports []int) !string {
+	a.reload()!
+	previous := a.state.container
+	if a.selection.name == '' {
+		a.state.container = name
+		a.state.ports = ports
+		a.state.save()!
+	}
+	return previous
+}
+
+// forget_container clears the session when it is the container given.
+fn (mut a App) forget_container(name string) ! {
+	a.reload()!
+	if a.state.container == name {
+		a.state.container = ''
+		a.state.save()!
+	}
+}
+
+// target_container returns the container commands are sent to: the one selected
+// for this invocation or this shell, or else the session one.
+fn (a &App) target_container() !string {
+	if a.selection.name != '' {
+		return a.selection.name
+	}
 	if a.state.container == '' {
 		return error('no session container on ${a.host}: run `drc up <distro>` first')
 	}
@@ -120,6 +182,51 @@ fn (a &App) session_container() !string {
 		return error('the session container recorded for ${a.host}, `${a.state.container}`, is not one drc manages')
 	}
 	return a.state.container
+}
+
+// container_flag and container_variable are the two ways to select a container.
+const container_flag = '--container'
+const container_variable = 'DRC_CONTAINER'
+
+// Selection is a container chosen without going through the session, which
+// every client of the host shares. Both fields are empty when there is none.
+struct Selection {
+	name   string
+	origin string
+}
+
+// select_container applies the same precedence as for the host: explicit flag,
+// then environment. An empty variable counts as unset.
+fn select_container(flag_value string) !Selection {
+	origin, value := if flag_value != '' {
+		container_flag, flag_value
+	} else {
+		container_variable, os.getenv(container_variable)
+	}
+	if value == '' {
+		return Selection{}
+	}
+	name := managed_name(value) or { return error('${origin}: ${err.msg()}') }
+	return Selection{
+		name:   name
+		origin: origin
+	}
+}
+
+// named returns the container that `up` or `rm` act on, given what is left of
+// their operands, or an empty string when nothing names one. The operand is more
+// precise than a variable set for the whole shell, but contradicts a flag of the
+// same command. An empty one is refused rather than taken for none: that is what
+// an unset variable leaves, and `rm` would remove another container.
+fn (s Selection) named(operands []string) !string {
+	if operands.len == 0 {
+		return s.name
+	}
+	name := managed_name(operands[0])!
+	if s.origin == container_flag && s.name != name {
+		return error('${container_flag} says ${s.name} and the operand says ${name}: keep only one')
+	}
+	return name
 }
 
 // is_safe_host keeps host names to what ssh reads as a destination and what
