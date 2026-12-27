@@ -137,7 +137,6 @@ fn (a &App) check_command(client &engine.Client, name string, existing engine.Cr
 // of drc. Many images have a shell for command, which ends at once without a
 // terminal.
 fn (a &App) watch_command(client &engine.Client, id string, name string) ! {
-	advice := '`${engine_cli(a.state.socket)} logs ${name}` on ${a.host} may say why, and ${removal(a.host, name)} removes it'
 	watch := time.new_stopwatch()
 	mut started_at := ''
 	for {
@@ -146,12 +145,10 @@ fn (a &App) watch_command(client &engine.Client, id string, name string) ! {
 		current := client.container_state(id, name) or {
 			return error('${err.msg()} (${name} was started, but its command may not last: run the same command again)')
 		}
-		if !current.running || current.restarting {
-			return error('${name} stopped at once: its command ended with exit code ${current.exit_code}. ${advice}')
-		}
+		a.check_lasts(current, name)!
 		// Another client may have asked the engine to do so.
 		if started_at !in ['', current.started_at] {
-			return error('${name} does not last: its command ended and was started again. ${advice}')
+			return error('${name} does not last: its command ended and was started again. ${a.logs_advice(name)}')
 		}
 		if is_last {
 			return
@@ -159,6 +156,17 @@ fn (a &App) watch_command(client &engine.Client, id string, name string) ! {
 		started_at = current.started_at
 		time.sleep(100 * time.millisecond)
 	}
+}
+
+// check_lasts refuses a container whose command has ended just after its start.
+fn (a &App) check_lasts(current engine.ContainerState, name string) ! {
+	if !current.running || current.restarting {
+		return error('${name} stopped at once: its command ended with exit code ${current.exit_code}. ${a.logs_advice(name)}')
+	}
+}
+
+fn (a &App) logs_advice(name string) string {
+	return '`${engine_cli(a.state.socket)} logs ${name}` on ${a.host} may say why, and ${removal(a.host, name)} removes it'
 }
 
 // start_failure makes clear on which machine a port is in use, for an error that
@@ -346,7 +354,14 @@ fn enter_action(mut app App, _args []string) !int {
 	mut shell := '/bin/sh'
 	probe := client.exec(container, engine.ExecOptions{
 		cmd: ['test', '-x', '/bin/bash']
-	}) or { 1 }
+	}) or {
+		// The command of the container may have ended at once. When the engine does not
+		// say so, the shell is still worth a try.
+		if current := client.container_state(container, container) {
+			app.check_lasts(current, container)!
+		}
+		1
+	}
 	if probe == 0 {
 		shell = '/bin/bash'
 	}

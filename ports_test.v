@@ -326,6 +326,9 @@ fn answer(root string, request string) (int, string) {
 		os.rm(file) or {}
 		return 204, ''
 	}
+	if path.ends_with('/exec') {
+		return 409, '{"message":"cannot run a command in it"}'
+	}
 	if path.ends_with('/start') {
 		if content.starts_with('running') {
 			return 304, ''
@@ -1438,6 +1441,20 @@ fn test_a_command_that_restarts_in_a_loop_does_not_last() {
 			up_action(mut app, ['alpine', 'a'])!
 		})
 		assert message.contains('ended and was started again'), message
+		assert message.contains('docker logs drc-a'), message
+	})!
+}
+
+fn test_enter_says_that_the_command_has_ended() {
+	with_host([], fn (host Host, mut app App) ! {
+		host.has('drc-a', 'exited')!
+		app.state.container = 'drc-a'
+		app.state.save()!
+		os.write_file(os.join_path(host.root, 'lasts'), '0')!
+		message := failure_of(fn [mut app] () ! {
+			enter_action(mut app, [])!
+		})
+		assert message.contains('stopped at once: its command ended with exit code 3'), message
 		assert message.contains('docker logs drc-a'), message
 	})!
 }
