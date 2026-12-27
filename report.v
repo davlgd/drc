@@ -2,6 +2,7 @@ module main
 
 import encoding.utf8
 import engine
+import state
 import tunnel
 import x.json2
 
@@ -34,11 +35,11 @@ struct StatusReport {
 	selected      ?ContainerReport @[json_null]
 }
 
-// container_reports describes the containers of drc on the host.
-fn (a &App) container_reports(client &engine.Client) ![]ContainerReport {
+// container_reports describes containers that the engine has just listed.
+fn (a &App) container_reports(client &engine.Client, containers []engine.Container) []ContainerReport {
 	open := a.open_ports()
 	mut reports := []ContainerReport{}
-	for container in client.list_containers(name_prefix)! {
+	for container in containers {
 		partial := ContainerReport{
 			name:     container.name
 			status:   container.status
@@ -101,10 +102,16 @@ fn (a &App) status_report() StatusReport {
 		tunnel_open: true
 		engine:      '${engine_name(a.state.socket)} ${engine_version}'
 	}
-	containers := a.container_reports(client) or {
+	// A container that is not in the document is no reason to wait nor to warn.
+	names := [a.state.container, a.selection.name].filter(it.starts_with(name_prefix))
+	if names.len == 0 {
+		return answered
+	}
+	listed := client.list_containers(name_prefix) or {
 		eprintln('drc: the containers are not known: ${err.msg()}')
 		return answered
 	}
+	containers := a.container_reports(client, listed.filter(it.name in names))
 	return StatusReport{
 		...answered
 		session:  a.known_container(a.state.container, containers)
@@ -147,8 +154,13 @@ fn (a &App) known_container(name string, containers []ContainerReport) ?Containe
 // open_ports returns the ports that the tunnel really has open here. One is
 // recorded before it is opened, so an interrupted drc may have left one that
 // nothing listens on.
+//
+// The record is read again: another drc may have started a container since this one
+// read it. `up` opens the ports first, so those of a container that was seen running
+// before this call are there.
 fn (a &App) open_ports() []int {
-	return a.state.ports.filter(tunnel.is_open(it))
+	current := state.load(a.host) or { a.state }
+	return current.ports.filter(tunnel.is_open(it))
 }
 
 // as_json is the whole output: a single line, with nothing before or after it.

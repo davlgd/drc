@@ -212,6 +212,13 @@ fn answer(root string, request string) (int, string) {
 			mut other := new_app('myhost') or { return 500, '{}' }
 			other.forget_tunnel(other.state.pid) or { return 500, '{}' }
 		}
+		// Another drc has just started one that publishes this port.
+		if started := os.read_file(os.join_path(root, 'started-meanwhile')) {
+			mut other := state.load('myhost') or { return 500, '{}' }
+			other.ports = [started.int()]
+			other.save() or { return 500, '{}' }
+			os.write_file(os.join_path(directory, 'drc-a'), 'running ${started}:80') or {}
+		}
 		mut listed := []string{}
 		for name in os.ls(directory) or { [] } {
 			status := (os.read_file(os.join_path(directory, name)) or { '' }).all_before(' ')
@@ -305,7 +312,8 @@ fn answer(root string, request string) (int, string) {
 	if os.exists(os.join_path(root, 'gone')) {
 		return 404, '{"message":"No such container"}'
 	}
-	if os.exists(os.join_path(root, 'damaged')) {
+	damaged := os.read_file(os.join_path(root, 'damaged')) or { 'none' }
+	if damaged in ['', name] {
 		return 500, '{"message":"cannot inspect it"}'
 	}
 	image := os.read_file(os.join_path(root, 'image')) or { 'docker.io/library/alpine' }
@@ -711,6 +719,7 @@ fn test_the_json_list_tells_what_leads_to_each_container() {
 		// Really listened on, as ssh would.
 		port, mut listener := taken(.ip, '127.0.0.1')!
 		app.state.ports = [port, web]
+		app.state.save()!
 		app.state.container = 'drc-a'
 		app.selection = Selection{'drc-c', container_variable}
 		image := '"image":"docker.io/library/alpine"'
@@ -723,7 +732,8 @@ fn test_the_json_list_tells_what_leads_to_each_container() {
 		host.publishes('drc-b', 'exited', '${port}:80')!
 		// Recorded, but nothing listens on it.
 		host.publishes('drc-c', 'running', '${web}:81', '${port}:82')!
-		mut reports := app.container_reports(client_of(app))!
+		client := client_of(app)
+		mut reports := app.container_reports(client, client.list_containers(name_prefix)!)
 		reports.sort(a.name < b.name)
 		mut c := ['{"local":${web},"container":81,"reachable":false}',
 			'{"local":${port},"container":82,"reachable":true}']
@@ -760,6 +770,47 @@ fn test_the_json_list_keeps_a_container_that_cannot_be_described() {
 		// Removed once the list was made.
 		os.write_file(os.join_path(host.root, 'gone'), '')!
 		assert printed_by(list_action, mut app)! == Printed{'[]', ''}
+	})!
+}
+
+fn test_a_port_opened_since_drc_started_is_reachable() {
+	with_host([], fn (host Host, mut app App) ! {
+		port, mut listener := taken(.ip, '127.0.0.1')!
+		app.state.save()!
+		os.write_file(os.join_path(host.root, 'started-meanwhile'), port.str())!
+		app.json = true
+		assert printed_by(list_action, mut app)!.out.contains('"running":true,"session":false,"selected":false,"ports":[{"local":${port},"container":80,"reachable":true}]')
+		// The other output tells the same.
+		os.rm(os.join_path(host.root, 'containers', 'drc-a'))!
+		app.state.ports = []
+		app.state.save()!
+		app.json = false
+		assert printed_by(status_action, mut app)!.out.contains('reachable on localhost here')
+		listener.close()!
+	})!
+}
+
+fn test_the_json_status_only_looks_at_what_it_describes() {
+	with_host([], fn (host Host, mut app App) ! {
+		app.json = true
+		app.state.container = 'drc-a'
+		host.runs('drc-a')!
+		host.runs('drc-b')!
+		os.write_file(os.join_path(host.root, 'damaged'), 'drc-b')!
+		mut printed := printed_by(status_action, mut app)!
+		assert printed.err == ''
+		assert printed.out.contains('"image":"docker.io/library/alpine"'), printed.out
+		app.selection = Selection{'drc-b', container_variable}
+		printed = printed_by(status_action, mut app)!
+		assert printed.err.contains('drc-b are not known'), printed.err
+
+		// Nothing to look for.
+		app.state.container = ''
+		app.selection = Selection{}
+		host.runs('drc-wedges')!
+		printed = printed_by(status_action, mut app)!
+		assert printed.err == ''
+		assert printed.out.ends_with('"session":null,"selected":null}'), printed.out
 	})!
 }
 
@@ -1070,6 +1121,17 @@ fn test_a_container_made_with_a_short_image_name_is_the_same() {
 			// Another host may be the one of the next command.
 			assert message.contains('drc --host myhost rm drc-a'), message
 		}
+
+		// Podman can make one from a mere directory.
+		os.write_file(os.join_path(host.root, 'image'), '')!
+		os.rm(os.join_path(host.root, 'image-wanted')) or {}
+		app.published_ports = ['${spare}:80']
+		refusal := failure_of(fn [mut app] () ! {
+			up_action(mut app, ['alpine', 'a'])!
+		})
+		app.published_ports = []
+		assert refusal.contains('not made from an image: remove it with `drc --host myhost rm drc-a`'), refusal
+		assert !os.exists(os.join_path(host.root, 'image-wanted'))
 
 		// To the engine, this is no alias of Arch Linux.
 		os.write_file(os.join_path(host.root, 'image'), 'arch')!
