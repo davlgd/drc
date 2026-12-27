@@ -174,6 +174,10 @@ fn answer(root string, request string) (int, string) {
 		if os.exists(os.join_path(directory, 'drc-wedges')) {
 			return 500, '{"message":"no answer"}'
 		}
+		if os.exists(os.join_path(root, 'down')) {
+			mut other := new_app('myhost') or { return 500, '{}' }
+			other.forget_tunnel(other.state.pid) or { return 500, '{}' }
+		}
 		mut listed := []string{}
 		for name in os.ls(directory) or { [] } {
 			status := (os.read_file(os.join_path(directory, name)) or { '' }).all_before(' ')
@@ -212,6 +216,9 @@ fn answer(root string, request string) (int, string) {
 		return 204, ''
 	}
 	if path.ends_with('/start') {
+		if os.exists(os.join_path(root, 'does-not-start')) {
+			return 500, '{"message":"no such runtime"}'
+		}
 		// This one ends as soon as it starts.
 		status := if name == 'drc-short' { 'exited' } else { 'running' }
 		os.write_file(file, '${status} ${content.all_after(' ')}') or {}
@@ -511,6 +518,99 @@ fn test_a_port_that_is_only_recorded_is_not_open() {
 	assert tunnel.is_open(port)
 	listener.close()!
 	assert !tunnel.is_open(port)
+}
+
+fn test_a_port_that_a_tunnel_of_an_older_drc_carries_is_reachable() {
+	with_host([database], fn (host Host, mut app App) ! {
+		os.rm(app.state.local_socket().replace('.sock', '.ctl'))!
+		// That drc only forwarded the ports of the last `up`.
+		host.runs('drc-a', web)!
+		host.runs('drc-b', database)!
+		app.published_ports = [database]
+		up_action(mut app, ['alpine', 'b'])!
+		failures := app.sync_ports(client_of(app), [database])!
+		assert failures.map(it.container) == ['drc-a']
+		assert failures[0].msg().contains('drc down'), failures[0].msg()
+
+		os.rm(os.join_path(host.root, 'containers', 'drc-b'))!
+		assert app.sync_ports(client_of(app), [database])!.map(it.port) == [database, web]
+		assert state.load('myhost')!.ports == [database]
+	})!
+}
+
+fn test_a_damaged_container_is_named() {
+	with_host([web], fn (host Host, mut app App) ! {
+		host.runs('drc-broken', web)!
+		os.write_file(os.join_path(host.root, 'damaged'), '')!
+		message := failure_of(fn [mut app] () ! {
+			app.sync_ports(client_of(app), [web])!
+		})
+		assert message.contains('reading the ports of drc-broken'), message
+		// It may still use it.
+		assert state.load('myhost')!.ports == [web]
+	})!
+}
+
+fn test_a_tunnel_that_is_forgotten_meanwhile_is_not_recorded_again() {
+	with_host([], fn (host Host, mut app App) ! {
+		app.state.ports_pending = true
+		app.state.save()!
+		// `down` runs while the containers are listed.
+		os.write_file(os.join_path(host.root, 'down'), '')!
+		app.change_ports(client_of(app), [])!
+		assert state.load('myhost')!.pid == 0
+	})!
+}
+
+fn test_a_port_in_use_here_does_not_let_a_stopped_container_start() {
+	with_host([], fn (host Host, mut app App) ! {
+		port, mut listener := taken(.ip, '127.0.0.1')!
+		host.has('drc-a', 'exited', port)!
+		app.published_ports = [port]
+		message := failure_of(fn [mut app] () ! {
+			up_action(mut app, ['alpine', 'a'])!
+		})
+		listener.close()!
+		assert message.contains('already in use'), message
+		assert os.read_file(os.join_path(host.root, 'containers', 'drc-a'))!.starts_with('exited')
+		assert state.load('myhost')!.container == ''
+	})!
+}
+
+fn test_a_port_that_cannot_be_opened_does_not_stop_the_other_commands() {
+	with_host([], fn (host Host, mut app App) ! {
+		port, mut listener := taken(.ip, '127.0.0.1')!
+		// Both orders, since either could be the first one.
+		host.runs('drc-a', port)!
+		host.runs('drc-b', web)!
+		host.runs('drc-c', port)!
+		app.state.ports_pending = true
+		app.state.save()!
+		app.connect()!
+		listener.close()!
+		assert host.open() == both(web)
+		assert !state.load('myhost')!.ports_pending
+	})!
+	with_host([], fn (host Host, mut app App) ! {
+		// The list of the containers fails.
+		os.write_file(os.join_path(host.root, 'containers', 'drc-wedges'), 'running ')!
+		app.state.ports_pending = true
+		app.state.save()!
+		app.connect()!
+		// To be tried again.
+		assert state.load('myhost')!.ports_pending
+	})!
+}
+
+fn test_a_container_that_never_ran_is_said_to_be_there() {
+	with_host([], fn (host Host, mut app App) ! {
+		os.write_file(os.join_path(host.root, 'does-not-start'), '')!
+		message := failure_of(fn [mut app] () ! {
+			up_action(mut app, ['alpine', 'a'])!
+		})
+		assert message.contains('no such runtime'), message
+		assert message.contains('drc rm drc-a'), message
+	})!
 }
 
 fn test_enter_opens_the_ports_of_a_container_that_had_stopped() {

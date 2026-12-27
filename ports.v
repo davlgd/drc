@@ -56,7 +56,10 @@ fn published_containers(client &engine.Client) ![]Published {
 	mut containers := []Published{}
 	for container in client.list_containers(name_prefix)!.filter(it.is_running) {
 		// One removed since then has no ports either.
-		creation := client.container_creation(container.name)!
+		creation := client.container_creation(container.name) or {
+			// Going on without it would close its ports.
+			return error('reading the ports of ${container.name}: ${err.msg()} (if it is damaged, remove it with `drc rm ${container.name}`)')
+		}
 		if creation.ports.len > 0 {
 			containers << Published{container.name, creation.image, creation.ports}
 		}
@@ -107,11 +110,9 @@ fn (mut a App) change_ports(client &engine.Client, own []int) ![]PortFailure {
 	containers := published_containers(client)!
 	wanted := all_ports(containers)
 	tunnel.check_control(a.host, a.state.local_socket()) or {
-		if a.state.ports.len == wanted.len && a.state.ports.all(it in wanted) {
-			// Opened by an older drc, which asked for these ports from the start.
-			return []
-		}
-		return err
+		// Opened by an older drc, which asked for the recorded ports from the start.
+		// Only the others are out of reach.
+		return a.unchanged_ports(containers, err.msg())
 	}
 	mut failures := []PortFailure{}
 
@@ -130,9 +131,30 @@ fn (mut a App) change_ports(client &engine.Client, own []int) ![]PortFailure {
 			a.open_port(port) or { failures << PortFailure{container.name, port, err.msg()} }
 		}
 	}
+	// `down` does not take the lock, and may have forgotten the tunnel meanwhile.
+	a.reload()!
 	if a.state.ports_pending {
 		a.state.ports_pending = false
 		a.state.save()!
+	}
+	return failures
+}
+
+// unchanged_ports returns the ports that should be opened or closed, when the
+// tunnel does not take requests.
+fn (a &App) unchanged_ports(containers []Published, reason string) []PortFailure {
+	wanted := all_ports(containers)
+	mut failures := []PortFailure{}
+	for port in a.state.ports.filter(it !in wanted) {
+		failures << PortFailure{
+			port:   port
+			reason: reason
+		}
+	}
+	for container in containers {
+		for port in container.ports.filter(it !in a.state.ports) {
+			failures << PortFailure{container.name, port, reason}
+		}
 	}
 	return failures
 }

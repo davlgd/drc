@@ -71,7 +71,9 @@ fn (mut a App) start(mut client engine.Client, name string, image string, ports 
 		// Another drc may have closed them during a long pull.
 		a.reserve_ports(client, name, ports)!
 		client.create_container(name, image, keep_alive[..], ports)!
-		client.start_container(name)!
+		client.start_container(name) or {
+			return error('${err.msg()} (${name} was created but never ran: `drc rm ${name}` removes it, to try again with something else)')
+		}
 		return ports
 	}
 	// Another client may have used a short name, which Docker keeps.
