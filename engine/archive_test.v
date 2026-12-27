@@ -431,6 +431,26 @@ fn test_a_file_that_has_to_stay_since_the_copy_started_is_not_replaced() {
 	}
 }
 
+fn test_a_directory_that_becomes_read_only_during_the_copy_is_reported() {
+	// Root may write everywhere.
+	if os.geteuid() == 0 {
+		return
+	}
+	root := scratch('closed')!
+	directory := os.join_path(root, 'dest')
+	file := os.join_path(directory, 'file')
+	defer {
+		os.chmod(directory, 0o755) or {}
+		os.rmdir_all(root) or {}
+	}
+	os.write_file(file, 'original')!
+	failure := extract_around(archive_of([], 'file')!, file, fn [directory] () ! {
+		os.chmod(directory, 0o555)!
+	})!
+	assert failure.starts_with('${file} is complete, but '), failure
+	assert os.read_file(file)! == 'payload'
+}
+
 fn test_a_file_that_would_not_stay_the_same_is_written_in_place() {
 	root := scratch('identity')!
 	defer {
