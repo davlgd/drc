@@ -117,6 +117,14 @@ fn (h Host) refuses(addresses []string) ! {
 	os.write_file(os.join_path(h.root, 'busy'), addresses.join('\n'))!
 }
 
+// sees_the_program_on makes ssh refuse a port that a program has on every
+// interface, which the real one does everywhere but on macOS and the BSDs.
+fn (h Host) sees_the_program_on(port int) ! {
+	$if linux {
+		h.refuses(both(port))!
+	}
+}
+
 // opened marks ports as open on this machine.
 fn (h Host) opened(ports ...int) ! {
 	for address in both(...ports) {
@@ -399,6 +407,7 @@ fn test_a_port_that_is_only_recorded_does_not_escape_the_check() {
 		// Left by a drc that was interrupted, and taken since by a program that
 		// ssh would not notice on macOS.
 		port, mut listener := taken(.ip, '0.0.0.0')!
+		host.sees_the_program_on(port)!
 		app.state.ports = [port]
 		app.state.save()!
 		app.published_ports = [port]
@@ -414,10 +423,7 @@ fn test_a_port_that_is_only_recorded_does_not_escape_the_check() {
 fn test_a_port_that_is_only_recorded_is_checked_for_a_container_that_runs() {
 	with_host([], fn (host Host, mut app App) ! {
 		port, mut listener := taken(.ip, '0.0.0.0')!
-		// What ssh does everywhere but on macOS and the BSDs.
-		$if linux {
-			host.refuses(both(port))!
-		}
+		host.sees_the_program_on(port)!
 		host.runs('drc-a', port)!
 		app.state.ports = [port]
 		app.state.save()!
