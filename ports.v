@@ -105,7 +105,15 @@ fn refusal(host string, name string, port engine.Port, published []engine.Port) 
 
 // picked_lines tells which ports were found for those that drc was to pick.
 fn picked_lines(name string, asked []engine.Port, ports []engine.Port) []string {
-	return ports.filter(engine.Port{0, it.container} in asked).map('port ${it.container} of ${name} is ${it.host} on localhost here')
+	mut lines := []string{}
+	for port in ports.filter(engine.Port{0, it.container} in asked) {
+		// One asked for by its number is only the answer when there is no other.
+		if port in asked && ports.any(it.container == port.container && it !in asked) {
+			continue
+		}
+		lines << 'port ${port.container} of ${name} is ${port.host} on localhost here'
+	}
+	return lines
 }
 
 fn host_ports(ports []engine.Port) []int {

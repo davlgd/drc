@@ -156,7 +156,8 @@ pub fn (c &Client) remove_container(name string) ! {
 // discard_container deletes a container that could not start, by its identifier.
 // The engine refuses if it runs after all, because someone else started it.
 pub fn (c &Client) discard_container(id string) ! {
-	c.do(method: 'DELETE', path: '/containers/${escape(id)}') or {
+	// Its anonymous volumes go with it: it could not start, so they hold nothing.
+	c.do(method: 'DELETE', path: '/containers/${escape(id)}?v=true') or {
 		if !is_not_found(err) {
 			return error('removing the container that could not start: ${err.msg()}')
 		}

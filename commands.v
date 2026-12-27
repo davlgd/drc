@@ -81,7 +81,12 @@ fn (mut a App) start(mut client engine.Client, name string, image string, asked 
 		return error('${name} already exists, from ${existing.image}: remove it with ${removal(a.host, name)} or pick another name')
 	}
 	ports := a.existing_ports(name, asked, existing.ports)!
-	a.reserve_ports(client, name, ports)!
+	a.reserve_ports(client, name, ports) or {
+		if ports.any(it.host !in a.state.ports && (tunnel.is_open(it.host) || tunnel.is_answered(it.host))) {
+			return error('${err.msg()} (free that port here, or remove the container and what it holds with ${removal(a.host, name)})')
+		}
+		return err
+	}
 	a.restart(client, name)!
 	return existing.ports, ports
 }

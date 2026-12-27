@@ -263,6 +263,9 @@ fn answer(root string, request string) (int, string) {
 		if content.starts_with('running') && !path.contains('force=true') {
 			return 409, '{"message":"cannot remove a running container"}'
 		}
+		if name != identifier && !path.contains('v=true') {
+			return 500, '{"message":"its anonymous volumes would stay"}'
+		}
 		os.rm(file) or {}
 		return 204, ''
 	}
@@ -1276,6 +1279,35 @@ fn test_the_ports_that_drc_picked_are_said() {
 	ports := [engine.Port{40000, 80}, engine.Port{5432, 5432}]
 	asked := [engine.Port{0, 80}, engine.Port{5432, 5432}]
 	assert picked_lines('drc-a', asked, ports) == ['port 80 of drc-a is 40000 on localhost here']
+	// The user knows about the one asked for by its number.
+	both_asked := [engine.Port{8081, 80}, engine.Port{0, 80}]
+	found := [engine.Port{8081, 80}, engine.Port{40000, 80}]
+	assert picked_lines('drc-a', both_asked, found) == ['port 80 of drc-a is 40000 on localhost here']
+	// Unless it is the only one that leads there.
+	assert picked_lines('drc-a', both_asked, found[..1]) == ['port 80 of drc-a is 8081 on localhost here']
+}
+
+fn test_an_existing_container_whose_port_is_taken_here_can_be_removed() {
+	with_host([], fn (host Host, mut app App) ! {
+		mut listener := net.listen_tcp(.ip, '127.0.0.1:${web}')!
+		host.refuses(both(web))!
+		host.publishes('drc-a', 'exited', '${web}:80')!
+		app.published_ports = [':80']
+		taken_here := failure_of(fn [mut app] () ! {
+			up_action(mut app, ['alpine', 'a'])!
+		})
+		listener.close()!
+		assert taken_here.contains('port ${web} is already in use on this machine'), taken_here
+		assert taken_here.contains('`drc --host myhost rm drc-a`'), taken_here
+
+		// It would not help here.
+		host.refuses(['broken 127.0.0.1:${web}'])!
+		other := failure_of(fn [mut app] () ! {
+			up_action(mut app, ['alpine', 'a'])!
+		})
+		assert other.contains('read from master failed'), other
+		assert !other.contains('rm drc-a'), other
+	})!
 }
 
 fn test_the_ports_already_used_are_not_picked() {
