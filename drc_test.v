@@ -307,6 +307,11 @@ fn test_a_standard_input_that_cannot_be_read_is_not_forwarded() {
 	assert closed == -1
 }
 
+fn test_skipped_symlinks_are_counted_in_words() {
+	assert skipped_symlinks('src', 1) == 'drc: skipped 1 symlink in src'
+	assert skipped_symlinks('src', 2) == 'drc: skipped 2 symlinks in src'
+}
+
 fn test_the_reported_version_is_the_one_of_the_module() {
 	// Both are written by hand, and only one of them reaches the binary.
 	assert vmod.decode(@VMOD_FILE)!.version == version

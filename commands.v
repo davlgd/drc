@@ -91,14 +91,23 @@ fn copy_action(mut app App, args []string) !int {
 
 	if to_container {
 		remote := destination.trim_string_left(container_marker)
-		client.copy_to(container, source, remote)!
+		skipped := client.copy_to(container, source, remote)!
 		println('${source} -> ${container}:${remote}')
+		if skipped > 0 {
+			eprintln(skipped_symlinks(source, skipped))
+		}
 	} else {
 		remote := source.trim_string_left(container_marker)
 		client.copy_from(container, remote, destination)!
 		println('${container}:${remote} -> ${destination}')
 	}
 	return 0
+}
+
+// skipped_symlinks says what a copy into a container left behind.
+fn skipped_symlinks(source string, count int) string {
+	symlinks := if count == 1 { '1 symlink' } else { '${count} symlinks' }
+	return 'drc: skipped ${symlinks} in ${source}'
 }
 
 // enter_action opens an interactive shell in the session container.
