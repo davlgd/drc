@@ -47,8 +47,8 @@ them: stdout and stderr stay apart, and exit codes come back intact.'
   last `drc up`  remembered in ~/.drc/current-host
 
 The flag comes before the operands. It may sit either side of the verb,
-except for `x` and `sh`: those two forward every argument to the container,
-`--host` included, so it has to come before the verb there.
+except for `x` (or `exec`) and `sh`: those two forward every argument to the
+container, `--host` included, so it has to come before the verb there.
 
 Distributions:
   alpine, debian, ubuntu, fedora, rockylinux and any other Docker Hub

@@ -148,36 +148,47 @@ fn print_help(cmd Command) ! {
 	print(root.help_message())
 }
 
-// check_host_argument refuses a `--host` whose value is missing or is really
-// the command the user meant to run. `drc --host ls` would otherwise take
-// `ls` for a host name, leave no command behind, and print the help screen
-// with no hint of what went wrong.
+// check_host_argument refuses a `--host` whose value is missing, empty, or is
+// really the command the user meant to run. `drc --host ls` would otherwise
+// take `ls` for a host name, leave no command behind, and print the help
+// screen with no hint of what went wrong. An empty value, as an unset variable
+// leaves, would silently act on the host used last.
 fn check_host_argument(arguments []string) ! {
-	root := drc_command()
-	verbs := root.commands.map(it.name)
-	// Everything after `x` or `sh` belongs to the container, `--host`
-	// included, so the scan stops there.
-	pass_through := root.commands.filter(it.disable_flags).map(it.name)
+	pass_through := spellings(drc_command().commands.filter(it.disable_flags))
+	verb := verb_index(arguments) or { -1 }
 
 	for index, argument in arguments {
-		if argument in pass_through {
+		if index == verb && argument in pass_through {
 			// A verb that forwards its arguments cannot read the flag, and
 			// would hand `--host` to the container as a command. Nobody
 			// means that.
-			if index + 1 < arguments.len && arguments[index + 1] in ['--host', '-H'] {
+			if index + 1 < arguments.len && is_host_flag(arguments[index + 1]) {
 				return error('`${argument}` passes everything to the container, --host included: put it before the verb, as in `drc --host <ssh-host> ${argument} ...`')
 			}
+			// Everything else belongs to the container, `--host` included.
 			return
 		}
-		if argument !in ['--host', '-H'] {
+		if !is_host_flag(argument) {
 			continue
 		}
-		if index + 1 == arguments.len {
-			return error('${argument} needs an ssh host name')
+		flag := argument.all_before('=')
+		attached := argument != flag
+		if !attached && index + 1 == arguments.len {
+			return error('${flag} needs an ssh host name')
 		}
-		value := arguments[index + 1]
-		if value.starts_with('-') || value in verbs {
-			return error('${argument} needs an ssh host name, not `${value}`')
+		value := if attached { argument.all_after_first('=') } else { arguments[index + 1] }
+		if value == '' {
+			return error('${flag} needs an ssh host name, not an empty value')
+		}
+		// An attached value can only be meant for the flag.
+		if attached {
+			continue
+		}
+		if value in verbs() {
+			return error('${flag} needs an ssh host name, not `${value}` (for a host with that name, write ${flag}=${value})')
+		}
+		if value.starts_with('-') {
+			return error('${flag} needs an ssh host name, not `${value}`')
 		}
 	}
 }
