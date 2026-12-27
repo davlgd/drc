@@ -1133,7 +1133,7 @@ fn test_status_tells_the_ports_that_answer_from_the_others() {
 	assert lines.len == 3
 	assert lines[0] == '8080, 8081 by drc-a, reachable on localhost here'
 	assert lines[1].starts_with('5432 by drc-c, not reachable here: `drc --host myhost --container drc-c up docker.io/library/alpine`')
-	assert lines[2].starts_with('9090 by no container')
+	assert lines[2] == '9090 by no container that runs, but open here: an `up` is still at work, or the next one will close it or say why it cannot'
 	assert published_lines('myhost', containers[..1], [8080, 8081]).len == 1
 }
 

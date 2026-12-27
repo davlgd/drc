@@ -276,7 +276,7 @@ fn published_lines(host string, containers []Published, forwarded []int) []strin
 	published := all_ports(containers)
 	unused := forwarded.filter(it !in published)
 	if unused.len > 0 {
-		lines << '${join_ports(unused)} by no container that runs, but open here: an `up` is still at work, or the next one will close it'
+		lines << '${join_ports(unused)} by no container that runs, but open here: an `up` is still at work, or the next one will close it or say why it cannot'
 	}
 	return lines
 }
