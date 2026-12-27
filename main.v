@@ -87,8 +87,8 @@ what to fix.'
 		description: 'Container to act on, instead of the session one'
 	})
 
-	// `up` is built separately because it is the only command with a flag of
-	// its own, and a flag has to be added to a command, not to a literal.
+	// These three are built separately because they have flags of their own, and a
+	// flag has to be added to a command, not to a literal.
 	mut up := Command{
 		name:        'up'
 		usage:       '<distro> [name]'
@@ -103,6 +103,28 @@ what to fix.'
 		abbrev:      'p'
 		description: 'Forward a container port here: 8080, 8081:8080 or :8080 (repeatable)'
 	})
+
+	mut list := Command{
+		name:        'ls'
+		description: 'list the containers drc manages'
+		execute:     fn (cmd Command) ! {
+			dispatch(cmd, 0, 0, list_action)
+		}
+	}
+	mut status := Command{
+		name:        'status'
+		description: 'show the tunnel, session, selection and ports'
+		execute:     fn (cmd Command) ! {
+			dispatch(cmd, 0, 0, status_action)
+		}
+	}
+	json := Flag{
+		flag:        .bool
+		name:        'json'
+		description: 'Print one JSON document, for scripts'
+	}
+	list.add_flag(json)
+	status.add_flag(json)
 
 	drc.add_commands([
 		up,
@@ -141,20 +163,8 @@ what to fix.'
 				dispatch(cmd, 0, 0, enter_action)
 			}
 		},
-		Command{
-			name:        'ls'
-			description: 'list the containers drc manages'
-			execute:     fn (cmd Command) ! {
-				dispatch(cmd, 0, 0, list_action)
-			}
-		},
-		Command{
-			name:        'status'
-			description: 'show the tunnel, session, selection and ports'
-			execute:     fn (cmd Command) ! {
-				dispatch(cmd, 0, 0, status_action)
-			}
-		},
+		list,
+		status,
 		Command{
 			name:        'rm'
 			usage:       '[name]'

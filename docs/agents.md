@@ -58,6 +58,10 @@ $ echo $?
 
 drc keeps `1` for its own failures, wrong usage included, and `2` when it is run without a verb. With `x` and `sh`, `1` is therefore the only ambiguous value: either the command returned it, or drc failed and says why on stderr. A `2` always comes from the command.
 
+## An output made to be parsed
+
+`drc ls --json` gives the name, image, state and ports of the containers as one JSON document, and `drc status --json` those of the session and the selected one, so an agent does not have to read columns. The [README](../README.md#scripting) describes the keys.
+
 ## Nothing to provision
 
 An agent can be handed the binary and be productive. About a megabyte of it, where the container CLIs it replaces are tens of megabytes each.

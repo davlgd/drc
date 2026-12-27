@@ -8,6 +8,7 @@ import os
 import state
 import time
 import tunnel
+import x.json2
 
 // These run the commands against a fake ssh and a fake engine. Each container is
 // a file that holds its status and its ports, and each port open on this machine
@@ -168,7 +169,10 @@ fn serve(mut listener unix.StreamListener, root string) {
 		request := whole_request(mut conn)
 		if request != '' {
 			status, body := answer(root, request)
-			conn.write_string('HTTP/1.1 ${status} Whatever\r\nContent-Length: ${body.len}\r\nConnection: close\r\n\r\n${body}') or {}
+			// 0 stands for a connection that is lost.
+			if status != 0 {
+				conn.write_string('HTTP/1.1 ${status} Whatever\r\nContent-Length: ${body.len}\r\nConnection: close\r\n\r\n${body}') or {}
+			}
 		}
 		conn.close() or {}
 	}
@@ -203,6 +207,26 @@ fn answer(root string, request string) (int, string) {
 		target
 	}
 	directory := os.join_path(root, 'containers')
+	// The tunnel is closed during this request.
+	if path == os.read_file(os.join_path(root, 'closes-at')) or { '' } {
+		closed := state.load('myhost') or { return 500, '{}' }
+		os.rm(closed.local_socket()) or {}
+		return 0, ''
+	}
+	// Another drc opens another tunnel during this one.
+	if path == os.read_file(os.join_path(root, 'replaced-at')) or { '' } {
+		mut other := state.load('myhost') or { return 500, '{}' }
+		other.pid = os.getppid()
+		other.socket = '/run/podman/podman.sock'
+		other.container = 'drc-b'
+		other.save() or { return 500, '{}' }
+	}
+	// Another drc closes the ports during this one.
+	if path == os.read_file(os.join_path(root, 'closes-ports-at')) or { '' } {
+		mut other := state.load('myhost') or { return 500, '{}' }
+		other.ports = []
+		other.save() or { return 500, '{}' }
+	}
 	if path.starts_with('/containers/json') {
 		if os.exists(os.join_path(directory, 'drc-wedges')) {
 			return 500, '{"message":"no answer"}'
@@ -210,6 +234,13 @@ fn answer(root string, request string) (int, string) {
 		if os.exists(os.join_path(root, 'down')) {
 			mut other := new_app('myhost') or { return 500, '{}' }
 			other.forget_tunnel(other.state.pid) or { return 500, '{}' }
+		}
+		// Another drc has just started one that publishes this port.
+		if started := os.read_file(os.join_path(root, 'started-meanwhile')) {
+			mut other := state.load('myhost') or { return 500, '{}' }
+			other.ports = [started.int()]
+			other.save() or { return 500, '{}' }
+			os.write_file(os.join_path(directory, 'drc-a'), 'running ${started}:80') or {}
 		}
 		mut listed := []string{}
 		for name in os.ls(directory) or { [] } {
@@ -254,6 +285,12 @@ fn answer(root string, request string) (int, string) {
 			os.mv(interlude, os.join_path(root, 'busy')) or {}
 		}
 	}
+	if path == '/version' {
+		if os.exists(os.join_path(root, 'no-version')) {
+			return 500, '{"message":"no answer"}'
+		}
+		return 200, '{"Version":"1.2.3"}'
+	}
 	if !path.starts_with('/containers/') {
 		return 200, '{}'
 	}
@@ -295,7 +332,11 @@ fn answer(root string, request string) (int, string) {
 		os.write_file(file, '${status} ${content.all_after(' ')}') or {}
 		return 204, ''
 	}
-	if os.exists(os.join_path(root, 'damaged')) {
+	if os.exists(os.join_path(root, 'gone')) {
+		return 404, '{"message":"No such container"}'
+	}
+	damaged := os.read_file(os.join_path(root, 'damaged')) or { 'none' }
+	if damaged in ['', name] {
 		return 500, '{"message":"cannot inspect it"}'
 	}
 	image := os.read_file(os.join_path(root, 'image')) or { 'docker.io/library/alpine' }
@@ -360,17 +401,6 @@ fn said_by(action fn () !) !string {
 	action() or {}
 	_, errors := capture.finish()
 	return errors.join('\n')
-}
-
-// printed_by returns what an action that succeeds says on stdout.
-fn printed_by(action fn () !) !string {
-	mut capture := os.stdio_capture()!
-	action() or {
-		capture.finish()
-		return err
-	}
-	lines, _ := capture.finish()
-	return lines.join('\n')
 }
 
 fn test_up_adds_its_ports_and_rm_only_closes_those() {
@@ -684,6 +714,341 @@ fn test_status_does_not_trust_a_port_that_is_only_recorded() {
 	})!
 }
 
+// Printed is what a command wrote, on each stream.
+struct Printed {
+	out string
+	err string
+}
+
+fn printed_by(action Action, mut app App) !Printed {
+	mut capture := os.stdio_capture()!
+	action(mut app, []) or {
+		capture.stop()
+		capture.close()
+		return err
+	}
+	capture.stop()
+	out := capture.stdout.slurp().join('\n')
+	errors := capture.stderr.slurp().join('\n')
+	capture.close()
+	return Printed{out.trim_space(), errors.trim_space()}
+}
+
+fn test_the_json_list_tells_what_leads_to_each_container() {
+	with_host([], fn (host Host, mut app App) ! {
+		app.json = true
+		assert printed_by(list_action, mut app)! == Printed{'[]', ''}
+
+		// Really listened on, as ssh would.
+		port, mut listener := taken(.ip, '127.0.0.1')!
+		app.state.ports = [port, web]
+		app.state.save()!
+		app.state.container = 'drc-a'
+		app.selection = Selection{'drc-c', container_variable}
+		image := '"image":"docker.io/library/alpine"'
+		a := fn [image, port] (reachable bool) string {
+			return '{"name":"drc-a",${image},"status":"running","running":true,"session":true,"selected":false,"ports":[{"local":${port},"container":80,"reachable":${reachable}}]}'
+		}
+		host.publishes('drc-a', 'running', '${port}:80')!
+		assert printed_by(list_action, mut app)! == Printed{'[${a(true)}]', ''}
+		// The same number, but this one does not run.
+		host.publishes('drc-b', 'exited', '${port}:80')!
+		// Recorded, but nothing listens on it.
+		host.publishes('drc-c', 'running', '${web}:81', '${port}:82')!
+		client := client_of(app)
+		mut reports := app.container_reports(client, client.list_containers(name_prefix)!)!
+		reports.sort(a.name < b.name)
+		mut c := ['{"local":${web},"container":81,"reachable":false}',
+			'{"local":${port},"container":82,"reachable":true}']
+		if port < web {
+			c.reverse_in_place()
+		}
+		c_ports := c.join(',')
+		assert reports.map(as_json(it)!) == [
+			a(true),
+			'{"name":"drc-b",${image},"status":"exited","running":false,"session":false,"selected":false,"ports":[{"local":${port},"container":80,"reachable":false}]}',
+			'{"name":"drc-c",${image},"status":"running","running":true,"session":false,"selected":true,"ports":[${c_ports}]}',
+		]
+		listener.close()!
+
+		// The table is for people.
+		app.json = false
+		assert printed_by(list_action, mut app)!.out.starts_with('NAME')
+	})!
+}
+
+fn test_the_json_list_keeps_a_container_that_cannot_be_described() {
+	with_host([], fn (host Host, mut app App) ! {
+		app.json = true
+		host.runs('drc-a')!
+		start := '[{"name":"drc-a","image":null,"status":"running","running":true,"session":false,"selected":false,"ports":'
+		os.write_file(os.join_path(host.root, 'image'), '')!
+		assert printed_by(list_action, mut app)! == Printed{start + '[]}]', ''}
+
+		os.write_file(os.join_path(host.root, 'damaged'), '')!
+		printed := printed_by(list_action, mut app)!
+		assert printed.out == start + 'null}]'
+		assert printed.err.contains('drc-a are not known'), printed.err
+
+		// Removed once the list was made.
+		os.write_file(os.join_path(host.root, 'gone'), '')!
+		assert printed_by(list_action, mut app)! == Printed{'[]', ''}
+	})!
+}
+
+fn test_a_port_opened_since_drc_started_is_reachable() {
+	with_host([], fn (host Host, mut app App) ! {
+		port, mut listener := taken(.ip, '127.0.0.1')!
+		app.state.save()!
+		os.write_file(os.join_path(host.root, 'started-meanwhile'), port.str())!
+		app.json = true
+		assert printed_by(list_action, mut app)!.out.contains('"running":true,"session":false,"selected":false,"ports":[{"local":${port},"container":80,"reachable":true}]')
+		// The other output tells the same.
+		os.rm(os.join_path(host.root, 'containers', 'drc-a'))!
+		app.state.ports = []
+		app.state.save()!
+		app.json = false
+		assert printed_by(status_action, mut app)!.out.contains('reachable on localhost here')
+		listener.close()!
+	})!
+}
+
+fn test_a_port_closed_during_the_inspections_is_not_reachable() {
+	with_host([], fn (host Host, mut app App) ! {
+		port, mut listener := taken(.ip, '127.0.0.1')!
+		app.json = true
+		for name in ['drc-a', 'drc-b'] {
+			host.publishes(name, 'running', '${port}:80')!
+		}
+		// Whichever comes last.
+		for name in ['drc-a', 'drc-b'] {
+			app.state.ports = [port]
+			app.state.save()!
+			os.write_file(os.join_path(host.root, 'closes-ports-at'), '/containers/${name}/json')!
+			printed := printed_by(list_action, mut app)!
+			assert printed.out.count('"reachable":false') == 2, printed.out
+		}
+		listener.close()!
+	})!
+}
+
+fn test_the_json_list_fails_when_the_connection_is_lost() {
+	with_host([], fn (host Host, mut app App) ! {
+		app.json = true
+		host.runs('drc-a')!
+		host.runs('drc-b')!
+		for name in ['drc-a', 'drc-b'] {
+			os.write_file(os.join_path(host.root, 'closes-at'), '/containers/${name}/json')!
+			message := failure_of(fn [mut app] () ! {
+				list_action(mut app, [])!
+			})
+			assert message.contains('looking at drc-'), message
+			os.symlink(os.join_path(host.root, 'engine.sock'), app.state.local_socket())!
+		}
+	})!
+}
+
+fn test_the_json_list_is_about_a_single_engine() {
+	with_host([], fn (host Host, mut app App) ! {
+		app.json = true
+		host.runs('drc-a')!
+		os.write_file(os.join_path(host.root, 'gone'), '')!
+		os.write_file(os.join_path(host.root, 'replaced-at'), '/containers/drc-a/json')!
+		message := failure_of(fn [mut app] () ! {
+			list_action(mut app, [])!
+		})
+		assert message.contains('another engine of myhost'), message
+
+		// A record that is lost changes nothing.
+		os.rm(os.join_path(host.root, 'replaced-at'))!
+		os.rm(os.join_path(host.root, 'gone'))!
+		app.state.socket = ''
+		app.state.save()!
+		app.state.socket = '/run/docker.sock'
+		assert printed_by(list_action, mut app)!.out.contains('"drc-a"')
+	})!
+}
+
+fn test_the_json_status_is_about_a_single_tunnel() {
+	with_host([], fn (host Host, mut app App) ! {
+		app.json = true
+		// Another drc opened it since this one started.
+		app.state.pid = 0
+		app.state.socket = ''
+		start := '{"host":"myhost","tunnel_open":true,'
+		assert printed_by(status_action, mut app)!.out.starts_with(start +
+			'"engine":"Docker 1.2.3","engine_socket":"/run/docker.sock"')
+
+		// Another drc replaces it by one to another engine, where its session is.
+		host.runs('drc-b')!
+		os.write_file(os.join_path(host.root, 'replaced-at'), '/version')!
+		assert printed_by(status_action, mut app)!.out.starts_with(start +
+			'"engine":"Podman 1.2.3","engine_socket":"/run/podman/podman.sock","session":{"name":"drc-b","image":"docker.io/library/alpine"')
+		os.rm(os.join_path(host.root, 'replaced-at'))!
+
+		// `down` closes it.
+		app.state.container = 'drc-b'
+		app.state.pid = os.getpid()
+		app.state.save()!
+		os.write_file(os.join_path(host.root, 'down'), '')!
+		assert printed_by(status_action, mut app)!.out.starts_with('{"host":"myhost","tunnel_open":false,"engine":null,')
+	})!
+}
+
+fn test_the_json_status_only_looks_at_what_it_describes() {
+	with_host([], fn (host Host, mut app App) ! {
+		app.json = true
+		app.state.container = 'drc-a'
+		app.state.save()!
+		host.runs('drc-a')!
+		host.runs('drc-b')!
+		os.write_file(os.join_path(host.root, 'damaged'), 'drc-b')!
+		mut printed := printed_by(status_action, mut app)!
+		assert printed.err == ''
+		assert printed.out.contains('"image":"docker.io/library/alpine"'), printed.out
+		app.selection = Selection{'drc-b', container_variable}
+		printed = printed_by(status_action, mut app)!
+		assert printed.err.contains('drc-b are not known'), printed.err
+
+		// Nothing to look for.
+		app.state.container = ''
+		app.state.save()!
+		app.selection = Selection{}
+		host.runs('drc-wedges')!
+		printed = printed_by(status_action, mut app)!
+		assert printed.err == ''
+		assert printed.out.ends_with('"session":null,"selected":null}'), printed.out
+	})!
+}
+
+fn test_the_json_status_notices_that_the_tunnel_closes() {
+	with_host([], fn (host Host, mut app App) ! {
+		app.json = true
+		app.state.container = 'drc-a'
+		app.state.save()!
+		host.runs('drc-a')!
+		for path, engine in {
+			'/version':               'null'
+			'/containers/drc-a/json': '"Docker 1.2.3"'
+		} {
+			os.write_file(os.join_path(host.root, 'closes-at'), path)!
+			printed := printed_by(status_action, mut app)!
+			assert printed.out.starts_with('{"host":"myhost","tunnel_open":false,"engine":${engine},'), printed.out
+			assert printed.err != ''
+			os.symlink(os.join_path(host.root, 'engine.sock'), app.state.local_socket())!
+		}
+	})!
+}
+
+fn test_the_json_status_tells_what_is_not_known_from_what_is_not_there() {
+	with_host([], fn (host Host, mut app App) ! {
+		app.json = true
+		app.state.container = 'drc-a'
+		app.state.socket = '/run/docker.sock'
+		app.state.save()!
+		host.runs('drc-a')!
+		start := '{"host":"myhost","tunnel_open":true,"engine":"Docker 1.2.3","engine_socket":"/run/docker.sock","session":{"name":"drc-a",'
+		end := '"session":true,"selected":false,"ports":[]},"selected":null}'
+		assert printed_by(status_action, mut app)! == Printed{start +
+			'"image":"docker.io/library/alpine","status":"running","running":true,' + end, ''}
+
+		// Someone else removed it.
+		os.rm(os.join_path(host.root, 'containers', 'drc-a'))!
+		assert printed_by(status_action, mut app)! == Printed{start +
+			'"image":null,"status":null,"running":false,' + end, ''}
+
+		// The engine does not answer, then the tunnel is closed.
+		unknown := '"engine":null,"engine_socket":"/run/docker.sock","session":{"name":"drc-a","image":null,"status":null,"running":null,"session":true,"selected":false,"ports":null},"selected":null}'
+		os.write_file(os.join_path(host.root, 'no-version'), '')!
+		printed := printed_by(status_action, mut app)!
+		assert printed.out == '{"host":"myhost","tunnel_open":true,' + unknown
+		assert printed.err.contains('drc --host myhost doctor'), printed.err
+		// Nor is the selected one lost, whether it is the session or not.
+		for name in ['drc-a', 'drc-b'] {
+			app.selection = Selection{name, container_variable}
+			report := app.status_report()
+			assert as_json(report.selected or { ContainerReport{} })! == '{"name":"${name}","image":null,"status":null,"running":null,"session":${name == 'drc-a'},"selected":true,"ports":null}'
+		}
+		app.selection = Selection{}
+		app.state.pid = 0
+		app.state.save()!
+		assert printed_by(status_action, mut app)! == Printed{'{"host":"myhost","tunnel_open":false,' + unknown, ''}
+
+		app.json = false
+		assert printed_by(status_action, mut app)!.out.contains('tunnel     closed')
+	})!
+}
+
+fn test_json_does_not_invent_containers_that_the_engine_does_not_list() {
+	with_host([], fn (host Host, mut app App) ! {
+		app.json = true
+		app.state.container = 'drc-a'
+		app.state.socket = '/run/docker.sock'
+		app.state.save()!
+		host.runs('drc-a')!
+		host.runs('drc-wedges')!
+		message := failure_of(fn [mut app] () ! {
+			list_action(mut app, [])!
+		})
+		assert message.contains('listing containers'), message
+		// The rest is known.
+		printed := printed_by(status_action, mut app)!
+		assert printed.out == '{"host":"myhost","tunnel_open":true,"engine":"Docker 1.2.3","engine_socket":"/run/docker.sock","session":{"name":"drc-a","image":null,"status":null,"running":null,"session":true,"selected":false,"ports":null},"selected":null}'
+		assert printed.err.contains('listing containers'), printed.err
+	})!
+}
+
+fn test_the_json_status_describes_the_selected_container() {
+	with_host([], fn (host Host, mut app App) ! {
+		app.state.socket = '/run/user/1000/podman/podman.sock'
+		app.state.save()!
+		host.runs('drc-b')!
+		app.selection = Selection{'drc-b', container_variable}
+		mut report := app.status_report()
+		assert report.engine or { '' } == 'Podman 1.2.3'
+		assert report.session == none
+		mut selected := report.selected or { ContainerReport{} }
+		assert selected.name == 'drc-b' && selected.selected && !selected.session
+		assert selected.running or { false }
+
+		// It may be the session too, or not be there.
+		app.state.container = 'drc-b'
+		app.state.save()!
+		report = app.status_report()
+		selected = report.selected or { ContainerReport{} }
+		assert selected.selected && selected.session
+		app.selection = Selection{'drc-gone', container_variable}
+		report = app.status_report()
+		selected = report.selected or { ContainerReport{} }
+		assert as_json(selected)! == '{"name":"drc-gone","image":null,"status":null,"running":false,"session":false,"selected":true,"ports":[]}'
+
+		// A session name that drc did not write is not looked for.
+		app.state.container = 'web'
+		app.state.socket = ''
+		app.state.save()!
+		report = app.status_report()
+		assert report.engine_socket == none
+		session := report.session or { ContainerReport{} }
+		assert session.name == 'web'
+		assert session.running == none && session.ports == none
+	})!
+}
+
+fn test_json_is_valid_or_missing() {
+	odd := 'a"\\\n\t\x01é'
+	assert as_json(PortReport{})! == '{"local":0,"container":0,"reachable":false}'
+	document := as_json(StatusReport{ host: odd })!
+	assert json2.decode[HostOnly](document)!.host == odd
+	message := failure_of(fn () ! {
+		as_json(StatusReport{ host: 'a\xffb' })!
+	})
+	assert message.contains('UTF-8'), message
+}
+
+struct HostOnly {
+	host string
+}
+
 fn test_a_command_only_speaks_of_its_own_container() {
 	failures := [PortFailure{'drc-a', 1, ''}, PortFailure{'drc-b', 2, ''}, PortFailure{'', 3, ''}]
 	// The last one is still open here, whoever had it.
@@ -888,6 +1253,17 @@ fn test_a_container_made_with_a_short_image_name_is_the_same() {
 			// Another host may be the one of the next command.
 			assert message.contains('drc --host myhost rm drc-a'), message
 		}
+
+		// Podman can make one from a mere directory.
+		os.write_file(os.join_path(host.root, 'image'), '')!
+		os.rm(os.join_path(host.root, 'image-wanted')) or {}
+		app.published_ports = ['${spare}:80']
+		refusal := failure_of(fn [mut app] () ! {
+			up_action(mut app, ['alpine', 'a'])!
+		})
+		app.published_ports = []
+		assert refusal.contains('not made from an image: remove it with `drc --host myhost rm drc-a`'), refusal
+		assert !os.exists(os.join_path(host.root, 'image-wanted'))
 
 		// To the engine, this is no alias of Arch Linux.
 		os.write_file(os.join_path(host.root, 'image'), 'arch')!
@@ -1287,9 +1663,9 @@ fn test_a_container_that_has_the_port_elsewhere_is_not_to_be_removed() {
 fn test_drc_picks_a_free_port_and_keeps_it() {
 	with_host([], fn (host Host, mut app App) ! {
 		app.published_ports = [':80', database.str()]
-		printed := printed_by(fn [mut app] () ! {
-			up_action(mut app, ['alpine', 'a'])!
-		})!
+		printed := printed_by(fn (mut app App, _args []string) !int {
+			return up_action(mut app, ['alpine', 'a'])
+		}, mut app)!.out
 		client := client_of(app)
 		ports := client.container_creation('drc-a')!.ports
 		assert ports.len == 2
@@ -1300,9 +1676,9 @@ fn test_drc_picks_a_free_port_and_keeps_it() {
 
 		// Not picked again, neither for this container nor for another one.
 		app.published_ports = [':80']
-		again := printed_by(fn [mut app] () ! {
-			up_action(mut app, ['alpine', 'a'])!
-		})!
+		again := printed_by(fn (mut app App, _args []string) !int {
+			return up_action(mut app, ['alpine', 'a'])
+		}, mut app)!.out
 		assert again.contains('port 80 of drc-a is ${picked} on localhost here'), again
 		up_action(mut app, ['alpine', 'b'])!
 		assert client.container_creation('drc-a')!.ports == ports

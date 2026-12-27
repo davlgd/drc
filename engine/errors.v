@@ -26,6 +26,12 @@ pub fn is_not_found(err IError) bool {
 	return err.code() == 404
 }
 
+// is_answer reports whether err is what the engine said, rather than the failure to
+// reach it or to read it.
+pub fn is_answer(err IError) bool {
+	return err is ApiError
+}
+
 // api_error turns the engine's JSON error body into a typed error.
 fn api_error(status int, body []u8) ApiError {
 	text := body.bytestr().trim_space()

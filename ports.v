@@ -391,10 +391,7 @@ fn (mut a App) record_ports(ports []int) ! {
 
 // port_report tells, for `status`, what the containers publish.
 fn (a &App) port_report(client &engine.Client) ![]string {
-	// A port is recorded before it is opened, so an interrupted drc may have left
-	// one that nothing listens on.
-	forwarded := a.state.ports.filter(tunnel.is_open(it))
-	return published_lines(a.host, a.published_containers(client)!, forwarded)
+	return published_lines(a.host, a.published_containers(client)!, a.open_ports())
 }
 
 // published_lines tells which ports answer on this machine.

@@ -72,9 +72,12 @@ fn up_action(mut app App, args []string) !int {
 // the Alpine created earlier under the same name. The same goes for its ports.
 fn (mut a App) start(mut client engine.Client, name string, image string, asked []engine.Port) !([]engine.Port, []engine.Port) {
 	existing := client.container_creation(name)!
-	if existing.image == '' {
+	if !existing.exists {
 		ports := a.create(mut client, name, image, asked)!
 		return ports, ports
+	}
+	if existing.image == '' {
+		return error('${name} already exists, and was not made from an image: remove it with ${removal(a.host, name)} or pick another name')
 	}
 	// Another client may have used a short name, which Docker keeps.
 	if with_registry(existing.image) !in [image, '${image}:latest'] {
@@ -136,16 +139,16 @@ fn (mut a App) create(mut client engine.Client, name string, image string, asked
 			if !engine.is_port_taken(err) {
 				return error('${err.msg()} (${name} was created but may not be running: ${removal(a.host, name)} removes it, to try again with something else)')
 			}
-			taken := engine.taken_port(err)
+			busy := engine.taken_port(err)
 			failure := with_way_out(PortConflict{
-				port:   taken
+				port:   busy
 				reason: a.start_failure(err).msg()
 			}, asked)
 			client.discard_container(id) or {
 				return error('${failure.msg()}, and ${err.msg()} (${name} may still exist: unless another drc uses it, ${removal(a.host, name)} removes it)')
 			}
 			// Another number for the others would not help one that was asked for.
-			if attempts > 0 && (taken == 0 || !asked.any(it.host == taken)) {
+			if attempts > 0 && (busy == 0 || !asked.any(it.host == busy)) {
 				continue
 			}
 			return failure
@@ -295,6 +298,17 @@ fn enter_action(mut app App, _args []string) !int {
 // list_action shows the containers drc manages on this host.
 fn list_action(mut app App, _args []string) !int {
 	mut client := app.connect()!
+	if app.json {
+		reports := app.container_reports(client, client.list_containers(name_prefix)!)!
+		// Another engine would not know the containers that were listed. No socket only
+		// means that the record was lost.
+		if app.with_current_record().state.socket !in ['', app.state.socket] {
+			return error('another drc connected to another engine of ${app.host} meanwhile: run the same command again')
+		}
+		println(as_json(reports)!)
+		return 0
+	}
+
 	containers := client.list_containers(name_prefix)!
 	if containers.len == 0 {
 		println('no drc container on ${app.host}')
@@ -324,6 +338,11 @@ fn list_marker(name string, session string, selected string) string {
 
 // status_action summarises what drc currently holds for this host.
 fn status_action(mut app App, _args []string) !int {
+	if app.json {
+		println(as_json(app.status_report())!)
+		return 0
+	}
+
 	container := if app.state.container == '' { '-' } else { app.state.container }
 	println('host       ${app.host}')
 	println('state      ${state.directory() or { '?' }}')

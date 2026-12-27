@@ -44,6 +44,7 @@ fn dispatch(cmd Command, min int, max int, action Action) {
 // read_flags keeps the flags that only some verbs declare. The others leave them empty.
 fn (mut a App) read_flags(cmd Command) {
 	a.published_ports = cmd.flags.get_strings('publish') or { [] }
+	a.json = cmd.flags.get_bool('json') or { false }
 }
 
 // GlobalFlag is a flag that says where a command goes. A value that is missing
@@ -239,6 +240,11 @@ fn check_global_flags(arguments []string) ! {
 			&& argument.all_before('=') in ['--publish', '-p']
 			&& argument.all_after_first('=').contains('=') {
 			return error(publish_usage(argument.all_after_first('=')))
+		}
+		// That one takes any value other than `true` for `false`.
+		if verb >= 0 && index > verb && arguments[verb] in ['ls', 'status']
+			&& argument.starts_with('--json=') && argument !in ['--json=true', '--json=false'] {
+			return error('--json takes no value')
 		}
 		flag := global_flag(argument) or { continue }
 		spelling := argument.all_before('=')
