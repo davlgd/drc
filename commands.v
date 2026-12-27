@@ -32,8 +32,8 @@ fn up_action(mut app App, args []string) !int {
 
 	own := app.start(mut client, name, image, ports) or {
 		// Nothing uses the ports reserved for it. Why it failed matters more
-		// than a failure here.
-		app.sync_ports(client, []) or {}
+		// than a failure here, which is only said.
+		app.announce_ports(client, name, [])
 		return err
 	}
 	previous := app.move_session(name)!
@@ -303,8 +303,8 @@ fn remove_action(mut app App, args []string) !int {
 	creation := client.container_creation(name) or { engine.Creation{} }
 	client.remove_container(name) or {
 		// It may be gone already, with its ports still open here. Why the removal
-		// failed matters more than a failure here.
-		app.sync_ports(client, []) or {}
+		// failed matters more than a failure here, which is only said.
+		app.announce_ports(client, name, [])
 		return err
 	}
 

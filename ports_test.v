@@ -290,6 +290,14 @@ fn failure_of(action fn () !) string {
 	return ''
 }
 
+// said_by returns what an action says on stderr, whether it succeeds or not.
+fn said_by(action fn () !) !string {
+	mut capture := os.stdio_capture()!
+	action() or {}
+	_, errors := capture.finish()
+	return errors.join('\n')
+}
+
 fn test_up_adds_its_ports_and_rm_only_closes_those() {
 	with_host([], fn (host Host, mut app App) ! {
 		app.published_ports = [web]
@@ -426,6 +434,41 @@ fn test_a_port_that_cannot_be_closed_stays_recorded() {
 		failures := app.sync_ports(client_of(app), [])!
 		assert failures.map(it.container) == ['']
 		assert failures[0].msg().contains('port ${web} is still open here'), failures[0].msg()
+		assert state.load('myhost')!.ports == [web]
+	})!
+}
+
+fn test_a_port_that_a_failed_command_leaves_open_is_said() {
+	with_host([], fn (host Host, mut app App) ! {
+		host.refuses(['stuck 127.0.0.1:${web}'])!
+		os.write_file(os.join_path(host.root, 'does-not-start'), '')!
+		app.published_ports = [web]
+		said := said_by(fn [mut app] () ! {
+			up_action(mut app, ['alpine', 'a'])!
+		})!
+		assert said.contains('port ${web} is still open here'), said
+		assert state.load('myhost')!.ports == [web]
+	})!
+	with_host([web], fn (host Host, mut app App) ! {
+		host.refuses(['stuck 127.0.0.1:${web}'])!
+		// Already gone.
+		said := said_by(fn [mut app] () ! {
+			remove_action(mut app, ['a'])!
+		})!
+		assert said.contains('port ${web} is still open here'), said
+	})!
+}
+
+fn test_a_port_is_recorded_before_it_is_opened() {
+	with_host([], fn (host Host, mut app App) ! {
+		// One address opens, the other fails, and the first cannot be closed.
+		host.refuses(['broken [::1]:${web}', 'stuck 127.0.0.1:${web}'])!
+		message := failure_of(fn [mut app] () ! {
+			app.open_port(web)!
+		})
+		assert message.contains('closing port ${web}'), message
+		assert host.open() == ['127.0.0.1:${web}']
+		// So that the next drc closes it.
 		assert state.load('myhost')!.ports == [web]
 	})!
 }
@@ -650,13 +693,9 @@ fn test_enter_says_that_it_could_not_read_the_ports() {
 		host.has('drc-a', 'exited', web)!
 		os.write_file(os.join_path(host.root, 'damaged'), '')!
 		app.selection = Selection{'drc-a', container_variable}
-		mut capture := os.stdio_capture()!
-		enter_action(mut app, []) or {
-			capture.finish()
-			return err
-		}
-		_, errors := capture.finish()
-		said := errors.join('\n')
+		said := said_by(fn [mut app] () ! {
+			enter_action(mut app, [])!
+		})!
 		assert said.contains('the ports of drc-a could not be read'), said
 	})!
 }

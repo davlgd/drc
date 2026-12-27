@@ -1,5 +1,6 @@
 module tunnel
 
+import os
 import time
 
 #include <sys/wait.h>
@@ -38,12 +39,20 @@ fn terminate(pid int) {
 	}
 }
 
+// is_zombie tells whether a process has ended without its status being read.
+fn is_zombie(pid int) bool {
+	result := os.exec(['ps', '-p', pid.str(), '-o', 'stat='])
+	return result.exit_code == 0 && result.output.trim_space().starts_with('Z')
+}
+
 // has_exited waits for the exit of a process, up to exit_timeout.
 fn has_exited(pid int) bool {
 	watch := time.new_stopwatch()
 	for process_exists(pid) && watch.elapsed() < exit_timeout {
-		// One started by this very drc exists until its status is read.
-		if C.waitpid(pid, unsafe { nil }, C.WNOHANG) == pid {
+		// One that ended exists until the process that started it reads its status:
+		// this very drc, or another that still runs.
+		read := C.waitpid(pid, unsafe { nil }, C.WNOHANG)
+		if read == pid || (read == -1 && is_zombie(pid)) {
 			return true
 		}
 		time.sleep(5 * time.millisecond)

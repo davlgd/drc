@@ -148,6 +148,31 @@ fn test_closing_a_tunnel_of_this_very_drc_does_not_wait_for_nothing() {
 	assert !process_exists(child.pid)
 }
 
+fn test_closing_a_tunnel_of_another_drc_that_still_runs_does_not_wait_for_nothing() {
+	ready := os.join_path(os.temp_dir(), 'drc${os.getpid()}-child')
+	mut parent := os.new_process(os.find_abs_path_of_executable('sh')!)
+	// The program that replaces the shell never reads the status of its child.
+	parent.set_args(['-c', 'sleep 30 & echo $! > "$1.new"; mv "$1.new" "$1"; exec sleep 30', 'sh',
+		ready])
+	parent.use_stdio_ctl = true
+	parent.run()
+	defer {
+		parent.signal_kill()
+		parent.wait()
+		parent.close()
+	}
+	mut watch := time.new_stopwatch()
+	for !os.exists(ready) && watch.elapsed() < 10 * time.second {
+		time.sleep(5 * time.millisecond)
+	}
+	child := os.read_file(ready)!.trim_space().int()
+	os.rm(ready)!
+	watch.restart()
+	close(child)
+	assert watch.elapsed() < exit_timeout / 2
+	assert !process_exists(child) || is_zombie(child)
+}
+
 fn test_a_tunnel_that_does_not_stop_when_asked_is_killed() {
 	ready := os.join_path(os.temp_dir(), 'drc${os.getpid()}-ready')
 	mut child := os.new_process(os.find_abs_path_of_executable('sh')!)
