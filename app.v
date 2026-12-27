@@ -217,6 +217,11 @@ fn (mut a App) move_session(name string, ports []int) !string {
 
 // forget_container clears the session when it is the container given.
 fn (mut a App) forget_container(name string) ! {
+	a.reload()!
+	if a.state.container != name {
+		// Nothing to write, so no reason to wait for another drc.
+		return
+	}
 	turn := a.state.acquire(a.host)!
 	defer {
 		turn.release()

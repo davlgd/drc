@@ -611,6 +611,19 @@ fn test_a_selected_up_does_not_wait_for_the_lock() {
 	})!
 }
 
+fn test_removing_another_container_does_not_wait_for_the_lock() {
+	with_home('removal', fn () ! {
+		mut app := new_app('myhost')!
+		app.move_session('drc-a', [])!
+		turn := app.state.acquire('myhost')!
+		defer {
+			turn.release()
+		}
+		app.forget_container('drc-b')!
+		assert state.load('myhost')!.container == 'drc-a'
+	})!
+}
+
 fn test_a_tunnel_whose_engine_does_not_answer_is_not_used_again() {
 	assert opened_by_another(41, 42, true)
 	assert !opened_by_another(41, 42, false)

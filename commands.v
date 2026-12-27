@@ -253,7 +253,9 @@ fn remove_action(mut app App, args []string) !int {
 	mut client := app.connect()!
 	client.remove_container(name)!
 
-	app.forget_container(name)!
+	app.forget_container(name) or {
+		return error('${name} was removed, but is still recorded as the session: ${err.msg()}')
+	}
 	println('${name} removed')
 	return 0
 }
