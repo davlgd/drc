@@ -26,10 +26,17 @@ pub fn forward(host string, local_socket string, port int) ! {
 	mut opened := false
 	for address in [ipv4_loopback, ipv6_loopback] {
 		mut result := request('forward', host, local_socket, address, port)!
-		if result.exit_code != 0 && bind_error(address, port) == 0 {
-			// Nothing holds the address any more: it may only have been taken for a
-			// moment, by the check of another drc for example.
-			result = request('forward', host, local_socket, address, port)!
+		mut obstacle := 0
+		if result.exit_code != 0 {
+			obstacle = bind_error(address, port)
+			if obstacle == 0 {
+				// Nothing holds the address any more: it may only have been taken for a
+				// moment, by the check of another drc for example.
+				result = request('forward', host, local_socket, address, port)!
+				if result.exit_code != 0 {
+					obstacle = bind_error(address, port)
+				}
+			}
 		}
 		if result.exit_code == 0 {
 			opened = true
@@ -38,8 +45,9 @@ pub fn forward(host string, local_socket string, port int) ! {
 		if !result.output.contains('Port forwarding failed') {
 			return error('forwarding port ${port}: ${result.output.trim_space()}')
 		}
-		// ssh only gives the reason to its log.
-		check_bind(bind_error(address, port), address, port)!
+		// ssh only gives the reason to its log. This is the one that decided against
+		// another try: the address may have been released since.
+		check_bind(obstacle, address, port)!
 	}
 	if !opened {
 		return error('ssh could not open port ${port} on this machine')

@@ -297,6 +297,8 @@ fn test_up_adds_its_ports_and_rm_only_closes_those() {
 		app.published_ports = [database]
 		assert up_action(mut app, ['alpine', 'b'])! == 0
 		assert host.open() == both(web, database)
+		// Through the same tunnel: a new one would interrupt the other commands.
+		assert state.load('myhost')!.pid == os.getpid()
 		// Neither closes them nor asks for others.
 		app.published_ports = []
 		assert up_action(mut app, ['alpine', 'c'])! == 0

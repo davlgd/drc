@@ -103,6 +103,8 @@ fn test_a_request_ignores_the_configuration_of_the_user() {
 		'127.0.0.1', 8080)
 	options := command[1..command.index('--')]
 	assert options[options.index('-F') + 1] == '/dev/null'
+	// The fake ssh of the other tests does not look at it.
+	assert options[options.index('-S') + 1] == '/tmp/myhost.ctl'
 	assert options[options.index('-L') + 1] == '127.0.0.1:8080:127.0.0.1:8080'
 	assert command[options.len + 2..] == ['-oProxyCommand=true']
 }
