@@ -273,6 +273,225 @@ fn test_a_file_that_cannot_be_replaced_is_written_in_place() {
 	assert os.read_file(file)! == 'payload'
 }
 
+// extract_around changes the destination once the copy has started.
+fn extract_around(archive []u8, destination string, change fn () !) !string {
+	mut unpacker := new_unpacker(destination)!
+	defer {
+		unpacker.extractor.abandon()
+	}
+	unpacker.write(archive[..700])!
+	change()!
+	unpacker.write(archive[700..]) or { return err.msg() }
+	unpacker.finish() or { return err.msg() }
+	return ''
+}
+
+fn test_permissions_changed_during_the_copy_are_kept() {
+	root := scratch('changed')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	directory := os.join_path(root, 'dest')
+	file := os.join_path(directory, 'file')
+	archive := archive_of([], 'file')!
+	for destination in [directory, file] {
+		for existed in [true, false] {
+			os.rm(file) or {}
+			if existed {
+				os.write_file(file, 'original')!
+				os.chmod(file, 0o644)!
+			}
+			assert extract_around(archive, destination, fn [file] () ! {
+				os.write_file(file, 'changed')!
+				os.chmod(file, 0o600)!
+			})! == ''
+			assert os.read_file(file)! == 'payload'
+			assert os.stat(file)!.mode & 0o777 == 0o600
+			assert os.ls(directory)! == ['file']
+		}
+	}
+}
+
+fn test_a_partial_file_is_private_until_it_replaces_the_target() {
+	root := scratch('private')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	directory := os.join_path(root, 'dest')
+	file := os.join_path(directory, 'file')
+	os.write_file(file, 'original')!
+	os.chmod(file, 0o604)!
+	assert extract_around(archive_of([], 'file')!, directory, fn [directory, file] () ! {
+		partials := os.ls(directory)!.filter(it.ends_with('.partial'))
+		assert partials.len == 1
+		assert os.stat(os.join_path(directory, partials[0]))!.mode & 0o777 == 0o600
+		// The permissions of a file removed meanwhile are not forgotten.
+		os.rm(file)!
+	})! == ''
+	assert os.read_file(file)! == 'payload'
+	assert os.stat(file)!.mode & 0o777 == 0o604
+}
+
+fn test_a_change_made_while_the_partial_file_is_closed_is_not_lost() {
+	root := scratch('sealed')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	file := os.join_path(root, 'dest', 'file')
+	other := os.join_path(root, 'other')
+	for name, change in {
+		'permissions': fn [file] () ! {
+			os.chmod(file, 0o600)!
+		}
+		'hard link':   fn [file, other] () ! {
+			os.link(file, other)!
+		}
+	} {
+		os.write_file(file, 'original')!
+		os.chmod(file, 0o644)!
+		mut unpacker := new_unpacker(file)!
+		unpacker.write(archive_of([], 'file')!)!
+		unpacker.extractor.seal()!
+		change()!
+		unpacker.extractor.replace()
+		unpacker.extractor.abandon()
+		assert unpacker.extractor.failure == '${file} was not replaced: it changed during the copy', name
+		assert os.read_file(file)! == 'original', name
+		assert os.ls(os.dir(file))! == ['file'], name
+	}
+}
+
+fn test_a_file_created_while_the_partial_file_is_closed_is_not_replaced() {
+	root := scratch('created')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	file := os.join_path(root, 'dest', 'file')
+	mut unpacker := new_unpacker(file)!
+	unpacker.write(archive_of([], 'file')!)!
+	unpacker.extractor.seal()!
+	os.write_file(file, 'original')!
+	os.chmod(file, 0o600)!
+	unpacker.extractor.replace()
+	unpacker.extractor.abandon()
+	assert unpacker.extractor.failure == '${file} was not replaced: it changed during the copy'
+	assert os.read_file(file)! == 'original'
+	assert os.stat(file)!.mode & 0o777 == 0o600
+	assert os.ls(os.dir(file))! == ['file']
+}
+
+fn test_permissions_are_not_set_through_the_path_of_the_partial_file() {
+	root := scratch('descriptor')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	file := os.join_path(root, 'dest', 'file')
+	victim := os.join_path(root, 'victim')
+	moved := os.join_path(root, 'moved')
+	os.write_file(file, 'original')!
+	os.chmod(file, 0o644)!
+	os.write_file(victim, 'secret')!
+	os.chmod(victim, 0o600)!
+	mut unpacker := new_unpacker(file)!
+	unpacker.write(archive_of([], 'file')!)!
+	os.mv(unpacker.extractor.partial, moved)!
+	os.symlink(victim, unpacker.extractor.partial)!
+	unpacker.extractor.seal()!
+	unpacker.extractor.abandon()
+	assert os.stat(victim)!.mode & 0o777 == 0o600
+	assert os.stat(moved)!.mode & 0o777 == 0o644
+}
+
+fn test_a_new_file_does_not_get_the_permissions_of_the_previous_one() {
+	root := scratch('inherited')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	destination := os.join_path(root, 'dest')
+	first := os.join_path(destination, 'first')
+	os.write_file(first, 'original')!
+	os.chmod(first, 0o600)!
+	mut writer := ustar.new_writer()
+	writer.add_file('first', 0o644, 'payload'.bytes())!
+	writer.add_file('second', 0o644, 'payload'.bytes())!
+	assert extract(writer.bytes(), destination) == ''
+
+	usual := os.join_path(root, 'usual')
+	os.write_file(usual, '')!
+	assert os.stat(first)!.mode & 0o777 == 0o600
+	assert os.stat(os.join_path(destination, 'second'))!.mode == os.stat(usual)!.mode
+}
+
+fn test_a_file_that_has_to_stay_since_the_copy_started_is_not_replaced() {
+	root := scratch('stay')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	directory := os.join_path(root, 'dest')
+	file := os.join_path(directory, 'file')
+	other := os.join_path(root, 'other')
+	archive := archive_of([], 'file')!
+	mut changes := {
+		'symlink':   fn [file, other] () ! {
+			os.mv(file, other)!
+			os.symlink(other, file)!
+		}
+		'hard link': fn [file, other] () ! {
+			os.link(file, other)!
+		}
+	}
+	// Root may write everywhere, and only root may give a file away.
+	if os.geteuid() == 0 {
+		changes['owner'] = fn [file] () ! {
+			os.chown(file, 1, -1)!
+		}
+	} else {
+		changes['read-only'] = fn [file] () ! {
+			os.chmod(file, 0o444)!
+		}
+	}
+	os.write_file(file, 'original')!
+	usual := os.stat(file)!.gid
+	for group in os.exec(['id', '-G']).output.fields() {
+		if group.u32() != usual {
+			changes['group'] = fn [file, group] () ! {
+				os.chown(file, -1, group.int())!
+			}
+			break
+		}
+	}
+	for destination in [directory, file] {
+		for name, change in changes {
+			os.rm(file) or {}
+			os.rm(other) or {}
+			os.write_file(file, 'original')!
+			assert extract_around(archive, destination, change)! == '${file} was not replaced: it changed during the copy', name
+			assert os.read_file(file)! == 'original', name
+			assert os.ls(directory)! == ['file'], name
+		}
+	}
+}
+
+fn test_a_directory_that_becomes_read_only_during_the_copy_is_reported() {
+	// Root may write everywhere.
+	if os.geteuid() == 0 {
+		return
+	}
+	root := scratch('closed')!
+	directory := os.join_path(root, 'dest')
+	file := os.join_path(directory, 'file')
+	defer {
+		os.chmod(directory, 0o755) or {}
+		os.rmdir_all(root) or {}
+	}
+	os.write_file(file, 'original')!
+	failure := extract_around(archive_of([], 'file')!, file, fn [directory] () ! {
+		os.chmod(directory, 0o555)!
+	})!
+	assert failure.starts_with('${file} is complete, but '), failure
+	assert os.read_file(file)! == 'payload'
+}
+
 fn test_a_file_that_would_not_stay_the_same_is_written_in_place() {
 	root := scratch('identity')!
 	defer {
@@ -324,7 +543,7 @@ fn test_a_file_that_refuses_to_be_replaced_receives_the_content() {
 		target:  target
 		partial: os.join_path(root, 'missing')
 	}
-	lost.settle()
+	lost.overwrite('refused')
 	assert lost.failure.starts_with('replacing ${target}: '), lost.failure
 	assert os.read_file(target)! == content
 
@@ -346,7 +565,7 @@ fn test_a_file_that_refuses_to_be_replaced_receives_the_content() {
 			target:  '/dev/full'
 			partial: source
 		}
-		extractor.settle()
+		extractor.overwrite('refused')
 		extractor.abandon()
 		assert extractor.failure.ends_with('it is incomplete, but ${source} is not'), extractor.failure
 		assert os.read_file(source)! == content
