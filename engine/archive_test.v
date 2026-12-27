@@ -361,6 +361,47 @@ fn test_a_change_made_while_the_partial_file_is_closed_is_not_lost() {
 	}
 }
 
+fn test_a_file_created_while_the_partial_file_is_closed_is_not_replaced() {
+	root := scratch('created')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	file := os.join_path(root, 'dest', 'file')
+	mut unpacker := new_unpacker(file)!
+	unpacker.write(archive_of([], 'file')!)!
+	unpacker.extractor.seal()!
+	os.write_file(file, 'original')!
+	os.chmod(file, 0o600)!
+	unpacker.extractor.replace()
+	unpacker.extractor.abandon()
+	assert unpacker.extractor.failure == '${file} was not replaced: it changed during the copy'
+	assert os.read_file(file)! == 'original'
+	assert os.stat(file)!.mode & 0o777 == 0o600
+	assert os.ls(os.dir(file))! == ['file']
+}
+
+fn test_permissions_are_not_set_through_the_path_of_the_partial_file() {
+	root := scratch('descriptor')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	file := os.join_path(root, 'dest', 'file')
+	victim := os.join_path(root, 'victim')
+	moved := os.join_path(root, 'moved')
+	os.write_file(file, 'original')!
+	os.chmod(file, 0o644)!
+	os.write_file(victim, 'secret')!
+	os.chmod(victim, 0o600)!
+	mut unpacker := new_unpacker(file)!
+	unpacker.write(archive_of([], 'file')!)!
+	os.mv(unpacker.extractor.partial, moved)!
+	os.symlink(victim, unpacker.extractor.partial)!
+	unpacker.extractor.seal()!
+	unpacker.extractor.abandon()
+	assert os.stat(victim)!.mode & 0o777 == 0o600
+	assert os.stat(moved)!.mode & 0o777 == 0o644
+}
+
 fn test_a_new_file_does_not_get_the_permissions_of_the_previous_one() {
 	root := scratch('inherited')!
 	defer {
