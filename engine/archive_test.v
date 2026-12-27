@@ -312,6 +312,75 @@ fn test_permissions_changed_during_the_copy_are_kept() {
 	}
 }
 
+fn test_a_partial_file_is_private_until_it_replaces_the_target() {
+	root := scratch('private')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	directory := os.join_path(root, 'dest')
+	file := os.join_path(directory, 'file')
+	os.write_file(file, 'original')!
+	os.chmod(file, 0o604)!
+	assert extract_around(archive_of([], 'file')!, directory, fn [directory, file] () ! {
+		partials := os.ls(directory)!.filter(it.ends_with('.partial'))
+		assert partials.len == 1
+		assert os.stat(os.join_path(directory, partials[0]))!.mode & 0o777 == 0o600
+		// The permissions of a file removed meanwhile are not forgotten.
+		os.rm(file)!
+	})! == ''
+	assert os.read_file(file)! == 'payload'
+	assert os.stat(file)!.mode & 0o777 == 0o604
+}
+
+fn test_a_change_made_while_the_partial_file_is_closed_is_not_lost() {
+	root := scratch('sealed')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	file := os.join_path(root, 'dest', 'file')
+	other := os.join_path(root, 'other')
+	for name, change in {
+		'permissions': fn [file] () ! {
+			os.chmod(file, 0o600)!
+		}
+		'hard link':   fn [file, other] () ! {
+			os.link(file, other)!
+		}
+	} {
+		os.write_file(file, 'original')!
+		os.chmod(file, 0o644)!
+		mut unpacker := new_unpacker(file)!
+		unpacker.write(archive_of([], 'file')!)!
+		unpacker.extractor.seal()!
+		change()!
+		unpacker.extractor.replace()
+		unpacker.extractor.abandon()
+		assert unpacker.extractor.failure == '${file} was not replaced: it changed during the copy', name
+		assert os.read_file(file)! == 'original', name
+		assert os.ls(os.dir(file))! == ['file'], name
+	}
+}
+
+fn test_a_new_file_does_not_get_the_permissions_of_the_previous_one() {
+	root := scratch('inherited')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	destination := os.join_path(root, 'dest')
+	first := os.join_path(destination, 'first')
+	os.write_file(first, 'original')!
+	os.chmod(first, 0o600)!
+	mut writer := ustar.new_writer()
+	writer.add_file('first', 0o644, 'payload'.bytes())!
+	writer.add_file('second', 0o644, 'payload'.bytes())!
+	assert extract(writer.bytes(), destination) == ''
+
+	usual := os.join_path(root, 'usual')
+	os.write_file(usual, '')!
+	assert os.stat(first)!.mode & 0o777 == 0o600
+	assert os.stat(os.join_path(destination, 'second'))!.mode == os.stat(usual)!.mode
+}
+
 fn test_a_file_that_has_to_stay_since_the_copy_started_is_not_replaced() {
 	root := scratch('stay')!
 	defer {
@@ -330,10 +399,24 @@ fn test_a_file_that_has_to_stay_since_the_copy_started_is_not_replaced() {
 			os.link(file, other)!
 		}
 	}
-	// Root may write everywhere.
-	if os.geteuid() != 0 {
+	// Root may write everywhere, and only root may give a file away.
+	if os.geteuid() == 0 {
+		changes['owner'] = fn [file] () ! {
+			os.chown(file, 1, -1)!
+		}
+	} else {
 		changes['read-only'] = fn [file] () ! {
 			os.chmod(file, 0o444)!
+		}
+	}
+	os.write_file(file, 'original')!
+	usual := os.stat(file)!.gid
+	for group in os.exec(['id', '-G']).output.fields() {
+		if group.u32() != usual {
+			changes['group'] = fn [file, group] () ! {
+				os.chown(file, -1, group.int())!
+			}
+			break
 		}
 	}
 	for destination in [directory, file] {
