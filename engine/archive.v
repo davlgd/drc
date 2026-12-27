@@ -387,8 +387,9 @@ fn (mut e Extractor) open_partial() !bool {
 		return true
 	}
 
-	// Closed to others until it takes the place of the target, which may have
-	// become private by then.
+	// Closed to others while the content is received, since the target may
+	// become private meanwhile. `seal` gives it the permissions of the target
+	// just before closing it, as that takes an open descriptor.
 	e.output = create_new(partial, 0o600)!
 	e.partial = partial
 	created := os.stat(partial)!
