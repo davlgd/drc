@@ -151,10 +151,11 @@ pub fn taken_port(err IError) int {
 }
 
 // start_container starts a created or stopped container. Starting one that is
-// already running is not an error.
-pub fn (c &Client) start_container(name string) ! {
-	c.do(method: 'POST', path: '/containers/${escape(name)}/start') or {
-		return error('starting ${name}: ${err.msg()}')
+// already running is not an error. The identifier may be its name, for one that this
+// drc has not created.
+pub fn (c &Client) start_container(id string, name string) ! {
+	c.do(method: 'POST', path: '/containers/${escape(id)}/start') or {
+		return error_with_code('starting ${name}: ${err.msg()}', err.code())
 	}
 }
 

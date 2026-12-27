@@ -228,6 +228,10 @@ fn answer(root string, request string) (int, string) {
 			}
 		}
 		os.write_file(os.join_path(directory, path.all_after('name=')), 'created ${ports.join(' ')}') or {}
+		if os.exists(os.join_path(root, 'replace-it')) {
+			// By another container of the same name.
+			os.write_file(os.join_path(root, 'replaced'), '') or {}
+		}
 		return 201, os.read_file(os.join_path(root, 'created')) or {
 			'{"Id":"id-of-${path.all_after('name=')}"}'
 		}
@@ -1384,7 +1388,9 @@ fn test_any_port_that_works_will_do_when_drc_picks() {
 
 fn test_another_port_is_picked_when_the_host_uses_the_first_one() {
 	with_host([], fn (host Host, mut app App) ! {
-		host.fails_to_start('port is already allocated', 'Address already in use')!
+		// Engines usually name the port, which is not one that was asked for.
+		host.fails_to_start('Bind for 127.0.0.1:20000 failed: port is already allocated',
+			'Address already in use')!
 		app.published_ports = [':80']
 		up_action(mut app, ['alpine', 'a'])!
 		ports := client_of(app).container_creation('drc-a')!.ports
@@ -1462,6 +1468,17 @@ fn test_a_new_container_is_told_that_another_port_can_be_picked() {
 		assert messages[0].contains('already published by drc-b (`--publish :80` lets'), messages[0]
 		assert messages[1].contains('already in use on this machine'), messages[1]
 		assert messages[1].contains('(`--publish :80` lets'), messages[1]
+		// Not when the tests run as root, nor when a program has it.
+		if !tunnel.is_free(81) && !tunnel.is_open(81) && !tunnel.is_answered(81) {
+			host.refuses(both(81))!
+			app.published_ports = ['81:80']
+			privileged := failure_of(fn [mut app] () ! {
+				up_action(mut app, ['alpine', 'a'])!
+			})
+			assert privileged.contains('more privileges'), privileged
+			assert privileged.contains('(`--publish :80` lets'), privileged
+			app.published_ports = ['${database}:80']
+		}
 		// Not for a reason that another number would not change.
 		host.refuses(['broken 127.0.0.1:${database}'])!
 		other := failure_of(fn [mut app] () ! {
@@ -1500,6 +1517,16 @@ fn test_only_a_new_container_is_removed_when_it_cannot_start() {
 		})
 		assert message.contains('already in use on myhost'), message
 		assert os.exists(os.join_path(host.root, 'containers', 'drc-a'))
+	})!
+	// Even before the start.
+	with_host([], fn (host Host, mut app App) ! {
+		os.write_file(os.join_path(host.root, 'replace-it'), '')!
+		message := failure_of(fn [mut app] () ! {
+			up_action(mut app, ['alpine', 'a'])!
+		})
+		assert message.contains('removed by someone else'), message
+		assert !message.contains('drc --host myhost rm'), message
+		assert os.read_file(os.join_path(host.root, 'containers', 'drc-a'))!.starts_with('created')
 	})!
 	// Another drc started it meanwhile.
 	with_host([], fn (host Host, mut app App) ! {

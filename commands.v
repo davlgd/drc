@@ -94,7 +94,7 @@ fn (mut a App) start(mut client engine.Client, name string, image string, asked 
 // restart starts a container that exists, unless it runs already. The user may not
 // have chosen its ports, and cannot change them.
 fn (a &App) restart(client &engine.Client, name string) ! {
-	client.start_container(name) or {
+	client.start_container(name, name) or {
 		if engine.is_port_taken(err) {
 			return error('${a.start_failure(err).msg()} (free that port on ${a.host}, or remove the container and what it holds with ${removal(a.host, name)})')
 		}
@@ -128,7 +128,11 @@ fn (mut a App) create(mut client engine.Client, name string, image string, asked
 			a.reserve_ports(client, name, asked) or { return with_way_out(err, asked) }
 		}
 		id := client.create_container(name, image, keep_alive[..], ports)!
-		client.start_container(name) or {
+		// By its identifier: another client may have replaced it under the same name.
+		client.start_container(id, name) or {
+			if engine.is_not_found(err) {
+				return error('${name} was removed by someone else before it could start: run the same command again')
+			}
 			if !engine.is_port_taken(err) {
 				return error('${err.msg()} (${name} was created but may not be running: ${removal(a.host, name)} removes it, to try again with something else)')
 			}
