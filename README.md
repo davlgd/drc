@@ -138,9 +138,16 @@ $ curl http://localhost:8080/
 <h1>hello</h1>
 ```
 
+When that number is already taken, or when several containers use the same one, choose another for your machine, or let drc pick a free one:
+
+```console
+$ drc up --publish 8081:8080 debian a     # localhost:8081 leads to port 8080 of drc-a
+$ drc up --publish :8080 debian b         # `up` says which port it picked, and so does `status`
+```
+
 The flag is repeatable — `--publish 8080 --publish 5432` — and `-p` is its short form. The ports of every running container of drc on the host are forwarded, not only those of the session one, and `status` lists them while the tunnel is open. `rm` closes those of the container it removes.
 
-The port is bound to the host's **loopback interface only**, never to a public one: the container is not exposed on the remote network, and reaching it is the tunnel's job. A container only gets its ports when it is created, so `up --publish` refuses one that already exists without them. It also stops before creating anything when the port is already in use on your machine.
+The port is bound to the host's **loopback interface only**, never to a public one: the container is not exposed on the remote network, and reaching it is the tunnel's job. A container only gets its ports when it is created, so `up --publish` refuses one that already exists without them. It also stops before creating anything when the port is already in use on your machine. The same number is used on the host: when a program there already has it, `up` fails, and removes the container if it had just created it.
 
 ## Advanced
 

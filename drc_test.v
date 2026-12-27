@@ -87,6 +87,20 @@ fn test_an_empty_host_does_not_fall_back_to_another_one() {
 	}
 }
 
+fn test_a_mistyped_mapping_is_not_cut() {
+	// The `cli` of V 0.5.3 would publish 8081 alone.
+	for flag in ['--publish', '-p'] {
+		mut message := ''
+		check_global_flags(['--host', 'myhost', 'up', '${flag}=8081=8080', 'alpine']) or {
+			message = err.msg()
+		}
+		assert message.contains('not `8081=8080`'), flag
+		check_global_flags(['up', '${flag}=8081:8080', 'alpine'])!
+		// These belong to the container.
+		check_global_flags(['x', 'tool', '${flag}=a=b'])!
+	}
+}
+
 fn test_a_host_named_like_a_verb_can_be_attached() {
 	mut message := ''
 	check_global_flags(['--host', 'exec', 'ls']) or { message = err.msg() }

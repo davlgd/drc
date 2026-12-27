@@ -6,6 +6,19 @@ import net.urllib
 // loopback is the only address of the host on which ports are published.
 const loopback = '127.0.0.1'
 
+// Port is a port of a container, and the one of the host that leads to it. A host
+// port of 0 is one that is still to be picked.
+pub struct Port {
+pub:
+	host      int
+	container int
+}
+
+// str names the mapping, or the number alone when both are the same.
+pub fn (p Port) str() string {
+	return if p.host == p.container { '${p.host}' } else { '${p.host} -> ${p.container}' }
+}
+
 // Container is the subset of a container's description that drc reports.
 pub struct Container {
 pub:
@@ -43,6 +56,10 @@ pub struct PortBinding {
 	host_port string @[json: 'HostPort']
 }
 
+pub struct CreatedBody {
+	id string @[json: 'Id']
+}
+
 pub struct VersionBody {
 	version string @[json: 'Version']
 }
@@ -68,14 +85,14 @@ pub fn (c &Client) ensure_image(reference string) ! {
 	c.pull_image(reference)!
 }
 
-// create_container creates a container named name from reference, running cmd.
+// create_container creates a container named name from reference, running cmd, and
+// returns its identifier.
 //
-// Each published port is bound to the same number on the host's loopback
-// interface, never to a public one: reaching it is the tunnel's job, not the
-// network's.
-pub fn (c &Client) create_container(name string, reference string, cmd []string, ports []int) ! {
+// Each published port is bound to the host's loopback interface, never to a public
+// one: reaching it is the tunnel's job, not the network's.
+pub fn (c &Client) create_container(name string, reference string, cmd []string, ports []Port) !string {
 	body := json2.encode(create_request(name, reference, cmd, ports), escape_unicode: true)
-	c.do(
+	response := c.do(
 		method:       'POST'
 		path:         '/containers/create?name=${escape(name)}'
 		content_type: 'application/json'
@@ -83,19 +100,24 @@ pub fn (c &Client) create_container(name string, reference string, cmd []string,
 	) or {
 		return error('creating ${name}: ${err.msg()}')
 	}
+	created := json2.decode[CreatedBody](response.body.bytestr())!
+	if created.id == '' {
+		return error('creating ${name}: the engine gave no identifier')
+	}
+	return created.id
 }
 
 // create_request describes the container to create.
-fn create_request(name string, reference string, cmd []string, ports []int) CreateRequest {
+fn create_request(name string, reference string, cmd []string, ports []Port) CreateRequest {
 	mut exposed := map[string]EmptyObject{}
 	mut bindings := map[string][]PortBinding{}
 	for port in ports {
-		key := '${port}/tcp'
+		key := '${port.container}/tcp'
 		exposed[key] = EmptyObject{}
-		bindings[key] = [PortBinding{
+		bindings[key] << PortBinding{
 			host_ip:   loopback
-			host_port: '${port}'
-		}]
+			host_port: '${port.host}'
+		}
 	}
 
 	return CreateRequest{
@@ -107,6 +129,13 @@ fn create_request(name string, reference string, cmd []string, ports []int) Crea
 			port_bindings: bindings
 		}
 	}
+}
+
+// is_port_taken tells whether a container could not start because another program
+// of the host has one of its ports. Engines only say so in the message.
+pub fn is_port_taken(err IError) bool {
+	message := err.msg().to_lower()
+	return message.contains('already allocated') || message.contains('address already in use')
 }
 
 // start_container starts a created or stopped container. Starting one that is
@@ -124,6 +153,16 @@ pub fn (c &Client) remove_container(name string) ! {
 	}
 }
 
+// discard_container deletes a container that could not start, by its identifier.
+// The engine refuses if it runs after all, because someone else started it.
+pub fn (c &Client) discard_container(id string) ! {
+	c.do(method: 'DELETE', path: '/containers/${escape(id)}') or {
+		if !is_not_found(err) {
+			return error('removing the container that could not start: ${err.msg()}')
+		}
+	}
+}
+
 // Creation is what a container was created with, which no longer changes.
 pub struct Creation {
 pub:
@@ -131,7 +170,7 @@ pub:
 	// ports are those bound to the loopback of the host. They are read here
 	// rather than in the list of containers, where some versions of Podman
 	// merge the ones that follow each other.
-	ports []int
+	ports []Port
 }
 
 // container_creation returns what a container was created with. The image is empty
@@ -148,7 +187,7 @@ pub fn (c &Client) container_creation(name string) !Creation {
 
 fn decode_creation(body string) !Creation {
 	inspected := json2.decode[InspectBody](body)!
-	mut ports := []int{}
+	mut ports := []Port{}
 	for key, bindings in inspected.host_config.port_bindings {
 		if key.ends_with('/tcp') {
 			for binding in bindings.filter(it.host_ip == loopback) {
@@ -156,11 +195,12 @@ fn decode_creation(body string) !Creation {
 				// Docker keeps a range such as `8000-8010` as it was asked for, which
 				// does not say which port it took.
 				if port > 0 && port <= 65535 && port.str() == binding.host_port {
-					ports << port
+					ports << Port{port, key.int()}
 				}
 			}
 		}
 	}
+	ports.sort(a.host < b.host)
 	return Creation{
 		image: inspected.config.image
 		ports: ports

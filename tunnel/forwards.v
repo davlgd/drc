@@ -73,6 +73,20 @@ pub fn is_open(port int) bool {
 		|| bind_error(ipv6_loopback, port) == C.EADDRINUSE
 }
 
+// free_port returns a port that no program of this machine uses, and that is not
+// one of those excluded.
+pub fn free_port(excluded []int) !int {
+	for _ in 0 .. 20 {
+		mut listener := net.listen_tcp(.ip, '${ipv4_loopback}:0')!
+		port := int(listener.addr()!.port()!)
+		listener.close()!
+		if port !in excluded && !is_open(port) && !is_answered(port) {
+			return port
+		}
+	}
+	return error('no free port was found on this machine')
+}
+
 // check_bind fails when an errno means that a port is out of reach. The others only
 // say that this machine cannot use the address.
 fn check_bind(errno int, address string, port int) ! {

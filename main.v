@@ -96,10 +96,10 @@ what to fix.'
 		}
 	}
 	up.add_flag(Flag{
-		flag:        .int_array
+		flag:        .string_array
 		name:        'publish'
 		abbrev:      'p'
-		description: 'Publish a container port, forwarded here (repeatable)'
+		description: 'Forward a container port here: 8080, 8081:8080 or :8080 (repeatable)'
 	})
 
 	drc.add_commands([

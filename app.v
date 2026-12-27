@@ -27,9 +27,9 @@ const image_aliases = {
 // it, and a lazily opened connection to its engine.
 struct App {
 
-	// published_ports are the container ports `up` was asked to expose.
+	// published_ports are the ports `up` was asked to publish, as typed.
 mut:
-	published_ports []int
+	published_ports []string
 	host            string
 	selection       Selection
 	state           state.State

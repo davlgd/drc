@@ -37,7 +37,7 @@ fn dispatch(cmd Command, min int, max int, action Action) {
 	mut app := new_app(resolve_host(host)) or { fail(err) }
 	app.selection = selection
 	// Only `up` declares this flag; everywhere else the list is empty.
-	app.published_ports = cmd.flags.get_ints('publish') or { [] }
+	app.published_ports = cmd.flags.get_strings('publish') or { [] }
 	code := action(mut app, cmd.args) or { fail(err) }
 	exit(code)
 }
@@ -208,6 +208,13 @@ fn check_global_flags(arguments []string) ! {
 			flag := global_flag(next) or { return }
 			spelling := next.all_before('=')
 			return error('`${argument}` passes everything to the container, ${spelling} included: put it before the verb, as in `drc ${spelling} ${flag.placeholder} ${argument} ...`')
+		}
+		// The `cli` of V 0.5.3 cuts an attached value at the second `=`, and would
+		// publish 8081 alone for `--publish=8081=8080`.
+		if verb >= 0 && index > verb && arguments[verb] == 'up'
+			&& argument.all_before('=') in ['--publish', '-p']
+			&& argument.all_after_first('=').contains('=') {
+			return error(publish_usage(argument.all_after_first('=')))
 		}
 		flag := global_flag(argument) or { continue }
 		spelling := argument.all_before('=')
