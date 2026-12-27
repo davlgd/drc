@@ -611,6 +611,25 @@ fn test_a_selected_up_does_not_wait_for_the_lock() {
 	})!
 }
 
+fn test_a_session_moved_during_the_wait_is_not_forgotten() {
+	with_home('moved', fn () ! {
+		mut app := new_app('myhost')!
+		app.move_session('drc-a', [])!
+		turn := app.state.acquire('myhost')!
+		waiter := spawn fn () ! {
+			mut late := new_app('myhost')!
+			late.forget_container('drc-a')!
+		}()
+		time.sleep(100 * time.millisecond)
+		mut other := state.load('myhost')!
+		other.container = 'drc-b'
+		other.save()!
+		turn.release()
+		waiter.wait()!
+		assert state.load('myhost')!.container == 'drc-b'
+	})!
+}
+
 fn test_removing_another_container_does_not_wait_for_the_lock() {
 	with_home('removal', fn () ! {
 		mut app := new_app('myhost')!
