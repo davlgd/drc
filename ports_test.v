@@ -602,13 +602,15 @@ fn test_a_port_that_cannot_be_opened_does_not_stop_the_other_commands() {
 	})!
 }
 
-fn test_a_container_that_never_ran_is_said_to_be_there() {
+fn test_a_container_that_did_not_start_is_said_to_be_there() {
 	with_host([], fn (host Host, mut app App) ! {
 		os.write_file(os.join_path(host.root, 'does-not-start'), '')!
 		message := failure_of(fn [mut app] () ! {
 			up_action(mut app, ['alpine', 'a'])!
 		})
 		assert message.contains('no such runtime'), message
+		// The engine may have started it before its answer was lost.
+		assert message.contains('may not be running'), message
 		assert message.contains('drc rm drc-a'), message
 	})!
 }
@@ -619,6 +621,23 @@ fn test_enter_opens_the_ports_of_a_container_that_had_stopped() {
 		app.selection = Selection{'drc-a', container_variable}
 		enter_action(mut app, [])!
 		assert host.open() == both(web)
+	})!
+}
+
+fn test_enter_says_that_it_could_not_read_the_ports() {
+	with_host([], fn (host Host, mut app App) ! {
+		// Nothing is forwarded yet, so nothing else would complain.
+		host.has('drc-a', 'exited', web)!
+		os.write_file(os.join_path(host.root, 'damaged'), '')!
+		app.selection = Selection{'drc-a', container_variable}
+		mut capture := os.stdio_capture()!
+		enter_action(mut app, []) or {
+			capture.finish()
+			return err
+		}
+		_, errors := capture.finish()
+		said := errors.join('\n')
+		assert said.contains('the ports of drc-a could not be read'), said
 	})!
 }
 

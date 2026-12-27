@@ -72,7 +72,7 @@ fn (mut a App) start(mut client engine.Client, name string, image string, ports 
 		a.reserve_ports(client, name, ports)!
 		client.create_container(name, image, keep_alive[..], ports)!
 		client.start_container(name) or {
-			return error('${err.msg()} (${name} was created but never ran: `drc rm ${name}` removes it, to try again with something else)')
+			return error('${err.msg()} (${name} was created but may not be running: `drc rm ${name}` removes it, to try again with something else)')
 		}
 		return ports
 	}
@@ -202,7 +202,11 @@ fn enter_action(mut app App, _args []string) !int {
 	mut client := app.connect()!
 	client.start_container(container)!
 	// One that was stopped had its ports closed.
-	creation := client.container_creation(container) or { engine.Creation{} }
+	creation := client.container_creation(container) or {
+		// The shell does not need them, so this is not a reason to refuse it.
+		eprintln('drc: the ports of ${container} could not be read, so they may not be reachable here: ${err.msg()}')
+		engine.Creation{}
+	}
 	app.announce_ports(client, container, creation.ports)
 
 	// Which shell to run is decided here, over the API, rather than with a
