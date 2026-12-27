@@ -255,7 +255,7 @@ fn remove_action(mut app App, args []string) !int {
 fn down_action(mut app App, _args []string) !int {
 	closed := tunnel.close_all(app.host, app.state.local_socket(), app.state.pid)
 
-	app.forget_tunnel()!
+	app.forget_tunnel(app.state.pid)!
 
 	match closed {
 		0 { println('no tunnel to ${app.host} was open') }

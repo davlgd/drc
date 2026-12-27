@@ -148,7 +148,7 @@ what to fix.'
 		},
 		Command{
 			name:        'status'
-			description: 'show the tunnel and the session container'
+			description: 'show the tunnel, the session and the selection'
 			execute:     fn (cmd Command) ! {
 				dispatch(cmd, 0, 0, status_action)
 			}
@@ -156,7 +156,7 @@ what to fix.'
 		Command{
 			name:        'rm'
 			usage:       '[name]'
-			description: '[name] — remove a container (the current one)'
+			description: '[name] — remove a container (selected or session)'
 			execute:     fn (cmd Command) ! {
 				dispatch(cmd, 0, 1, remove_action)
 			}

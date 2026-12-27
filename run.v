@@ -145,7 +145,7 @@ fn check_verb(arguments []string) ! {
 }
 
 // resolve_host applies the precedence rule: explicit flag, then environment,
-// then the host remembered by the last `up`.
+// then the remembered host.
 fn resolve_host(flag_value string) string {
 	if flag_value != '' {
 		return flag_value

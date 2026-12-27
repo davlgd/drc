@@ -4,6 +4,7 @@ import cli { Command }
 import net.unix
 import os
 import state
+import time
 import v.vmod
 
 // These cover the pure decisions: what an image name expands to, what a
@@ -429,17 +430,25 @@ fn with_home(name string, body fn () !) ! {
 	body()!
 }
 
+// record stands for another drc that opens a tunnel.
+fn record(host string, pid int, ports []int) ! {
+	mut other := state.load(host)!
+	other.pid = pid
+	other.ports = ports
+	other.save()!
+}
+
 fn test_a_change_keeps_what_another_drc_recorded_meanwhile() {
 	with_home('reload', fn () ! {
 		changes := {
 			'tunnel':    fn (mut app App) ! {
-				app.record_tunnel(42, '/run/docker.sock', [])!
+				app.record_tunnel(42, '/run/docker.sock')!
 			}
 			'ports':     fn (mut app App) ! {
 				app.reopen_with_ports([8080])!
 			}
 			'down':      fn (mut app App) ! {
-				app.forget_tunnel()!
+				app.forget_tunnel(0)!
 			}
 			'container': fn (mut app App) ! {
 				app.forget_container('drc-mine')!
@@ -454,6 +463,50 @@ fn test_a_change_keeps_what_another_drc_recorded_meanwhile() {
 			other.state.save()!
 			change(mut slow)!
 			assert state.load('myhost')!.container == 'drc-other', name
+		}
+	})!
+}
+
+fn test_down_only_forgets_the_tunnel_it_closed() {
+	with_home('down', fn () ! {
+		mut app := new_app('myhost')!
+		record('myhost', 42, [])!
+		app.forget_tunnel(41)!
+		assert state.load('myhost')!.pid == 42
+		app.forget_tunnel(42)!
+		assert state.load('myhost')!.pid == 0
+	})!
+}
+
+fn test_a_change_waits_for_the_drc_that_opens_the_tunnel() {
+	with_home('turns', fn () ! {
+		changes := {
+			'ports':     fn (mut app App) ! {
+				app.reopen_with_ports([8080])!
+			}
+			'session':   fn (mut app App) ! {
+				app.move_session('drc-a', [])!
+			}
+			'container': fn (mut app App) ! {
+				app.forget_container('drc-old')!
+			}
+		}
+		for name, change in changes {
+			mut initial := state.load('myhost')!
+			initial.container = 'drc-old'
+			initial.ports = []
+			initial.save()!
+			before := os.read_file(os.join_path(state.directory()!, 'myhost.json'))!
+			turn := initial.acquire('myhost')!
+			waiter := spawn fn (change fn (mut app App) !) ! {
+				mut app := new_app('myhost')!
+				change(mut app)!
+			}(change)
+			time.sleep(100 * time.millisecond)
+			assert os.read_file(os.join_path(state.directory()!, 'myhost.json'))! == before, name
+			turn.release()
+			waiter.wait()!
+			assert os.read_file(os.join_path(state.directory()!, 'myhost.json'))! != before, name
 		}
 	})!
 }
@@ -491,7 +544,7 @@ fn test_only_a_selected_container_leaves_the_session_and_the_host_alone() {
 
 		// Another drc changes the record after `session` has read it.
 		mut other := new_app('second')!
-		other.record_tunnel(42, '/run/docker.sock', [])!
+		record('second', 42, [])!
 		assert other.move_session('drc-b', [])! == 'drc-a'
 		assert session.move_session('drc-c', [])! == 'drc-b'
 		recorded := state.load('second')!
@@ -504,8 +557,7 @@ fn test_ports_that_another_tunnel_replaced_are_not_announced() {
 	with_home('replaced', fn () ! {
 		mut slow := new_app('myhost')!
 		slow.reopen_with_ports([8080])!
-		mut other := new_app('myhost')!
-		other.record_tunnel(42, '/run/docker.sock', [])!
+		record('myhost', 42, [])!
 		mut message := ''
 		slow.move_session('drc-a', [8080]) or { message = err.msg() }
 		assert message.contains('run the same command again'), message
@@ -517,16 +569,23 @@ fn test_ports_that_another_tunnel_replaced_are_not_announced() {
 
 fn test_a_tunnel_that_another_drc_has_just_opened_is_not_replaced() {
 	with_home('adopted', fn () ! {
-		mut late := new_app('myhost')!
-		mut first := new_app('myhost')!
+		first := new_app('myhost')!
+		turn := first.state.acquire('myhost')!
+		// It would call ssh if it did not wait, and fail.
+		waiter := spawn fn () !App {
+			mut late := new_app('myhost')!
+			late.open_tunnel()!
+			return late
+		}()
+		time.sleep(100 * time.millisecond)
 		// Alive: a process that exists, and a socket that answers.
 		mut listener := unix.listen_stream(first.state.local_socket())!
 		defer {
 			listener.close() or {}
 		}
-		first.record_tunnel(os.getpid(), '/run/docker.sock', [8080])!
-		// It would call ssh otherwise, and fail.
-		late.open_tunnel()!
+		record('myhost', os.getpid(), [8080])!
+		turn.release()
+		late := waiter.wait()!
 		assert late.state.pid == os.getpid()
 		assert late.state.ports == [8080]
 	})!

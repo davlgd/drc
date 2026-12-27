@@ -80,12 +80,10 @@ fn (mut a App) connect() !engine.Client {
 	return client
 }
 
-// open_tunnel opens a tunnel in place of the one this drc knows. Only one drc
-// does so at a time for a host, since they share the socket: a second one would
-// remove the socket that the first has just opened.
+// open_tunnel opens a tunnel in place of the one this drc knows.
 fn (mut a App) open_tunnel() ! {
 	known := a.state.pid
-	turn := a.state.acquire()!
+	turn := a.state.acquire(a.host)!
 	defer {
 		turn.release()
 	}
@@ -95,9 +93,8 @@ fn (mut a App) open_tunnel() ! {
 		a.state = recorded
 		return
 	}
-
-	if a.state.pid != 0 && tunnel.is_ours(a.state.pid, a.host, a.state.local_socket()) {
-		tunnel.close(a.state.pid)
+	if recorded.pid != 0 && tunnel.is_ours(recorded.pid, a.host, recorded.local_socket()) {
+		tunnel.close(recorded.pid)
 	}
 
 	socket := if a.state.socket == '' {
@@ -105,9 +102,8 @@ fn (mut a App) open_tunnel() ! {
 	} else {
 		a.state.socket
 	}
-	ports := a.state.ports.clone()
-	pid := tunnel.open(a.host, a.state.local_socket(), socket, ports)!
-	a.record_tunnel(pid, socket, ports) or {
+	pid := tunnel.open(a.host, recorded.local_socket(), socket, recorded.ports)!
+	a.record_tunnel(pid, socket) or {
 		// The tunnel is open but nothing records it; closing it now is better
 		// than leaving one nobody can name.
 		tunnel.close(pid)
@@ -115,18 +111,19 @@ fn (mut a App) open_tunnel() ! {
 	}
 }
 
-fn (mut a App) record_tunnel(pid int, socket string, ports []int) ! {
+// record_tunnel is called with the lock held, so the recorded ports are still
+// those the tunnel was opened with.
+fn (mut a App) record_tunnel(pid int, socket string) ! {
 	a.reload()!
 	a.state.pid = pid
 	a.state.socket = socket
-	a.state.ports = ports
 	a.state.save()!
 }
 
 // reload reads the state again. It is called right before changing it, because
 // another drc may have done so meanwhile: pulling an image takes long enough
 // for the session to move, and writing back what was read at the start would
-// silently move it again.
+// silently move it again. The lock keeps the others from writing in between.
 fn (mut a App) reload() ! {
 	a.state = state.load(a.host)!
 }
@@ -134,6 +131,10 @@ fn (mut a App) reload() ! {
 // reopen_with_ports records a new set of published ports and drops the
 // tunnel, so the next connection forwards them.
 fn (mut a App) reopen_with_ports(ports []int) ! {
+	turn := a.state.acquire(a.host)!
+	defer {
+		turn.release()
+	}
 	a.reload()!
 	if a.state.pid != 0 && tunnel.is_ours(a.state.pid, a.host, a.state.local_socket()) {
 		tunnel.close(a.state.pid)
@@ -144,11 +145,15 @@ fn (mut a App) reopen_with_ports(ports []int) ! {
 	a.state.save()!
 }
 
-// forget_tunnel records that the tunnel is closed.
-fn (mut a App) forget_tunnel() ! {
+// forget_tunnel records that the tunnel held by this process is closed. It does
+// not take the lock: `down` is the way out when another drc is stuck, and has
+// nothing to say about a tunnel opened since.
+fn (mut a App) forget_tunnel(pid int) ! {
 	a.reload()!
-	a.state.pid = 0
-	a.state.save()!
+	if a.state.pid == pid {
+		a.state.pid = 0
+		a.state.save()!
+	}
 }
 
 // remember_host makes the host the default one, unless a container is selected:
@@ -166,6 +171,10 @@ fn (a &App) remember_host() ! {
 // The recorded ports are those of the tunnel, which another drc may have
 // replaced since this one asked for its own.
 fn (mut a App) move_session(name string, ports []int) !string {
+	turn := a.state.acquire(a.host)!
+	defer {
+		turn.release()
+	}
 	a.reload()!
 	previous := a.state.container
 	if a.selection.name != '' {
@@ -181,6 +190,10 @@ fn (mut a App) move_session(name string, ports []int) !string {
 
 // forget_container clears the session when it is the container given.
 fn (mut a App) forget_container(name string) ! {
+	turn := a.state.acquire(a.host)!
+	defer {
+		turn.release()
+	}
 	a.reload()!
 	if a.state.container == name {
 		a.state.container = ''

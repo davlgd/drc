@@ -7,14 +7,15 @@ module state
 
 import json2
 import os
+import time
 
 #include <fcntl.h>
 #include <sys/file.h>
 
 fn C.flock(descriptor i32, operation i32) i32
 
-// current_host_file records the host most recently used, so that a shell
-// which has not exported DRC_HOST still targets the expected machine.
+// current_host_file records the default host, so that a shell which has not
+// exported DRC_HOST still targets the expected machine.
 const current_host_file = 'current-host'
 
 // State is the on-disk record for a single remote host.
@@ -109,8 +110,24 @@ pub struct Lock {
 	descriptor int
 }
 
-// acquire waits for its turn to change what the drc using this host share.
-pub fn (s &State) acquire() !Lock {
+// notice_delay is how long to wait for the lock before saying so. Most waits are
+// far shorter, and the message lands on the stderr of a command.
+const notice_delay = 2 * time.second
+
+// lock_timeout leaves time to type a passphrase in the drc that has the lock.
+const lock_timeout = 60 * time.second
+
+const lock_poll = 20 * time.millisecond
+
+// acquire waits for its turn to change what every drc using the host shares:
+// the tunnel, and the record of it.
+pub fn (s &State) acquire(host string) !Lock {
+	return s.acquire_within(notice_delay, lock_timeout, fn [host] () {
+		eprintln('drc: waiting for another drc that is opening the tunnel to ${host}')
+	}) or { return error('${host}: ${err.msg()}') }
+}
+
+fn (s &State) acquire_within(notice time.Duration, timeout time.Duration, on_wait fn ()) !Lock {
 	path := '${s.path}.lock'
 	// Closed in the ssh that holds the tunnel, which would otherwise keep the
 	// lock for as long as it runs.
@@ -118,12 +135,23 @@ pub fn (s &State) acquire() !Lock {
 	if descriptor < 0 {
 		return error('opening ${path}: ${os.posix_get_error_msg(C.errno)}')
 	}
-	for C.flock(descriptor, C.LOCK_EX) != 0 {
-		if C.errno != C.EINTR {
-			reason := os.posix_get_error_msg(C.errno)
+	watch := time.new_stopwatch()
+	mut announced := false
+	for C.flock(descriptor, C.LOCK_EX | C.LOCK_NB) != 0 {
+		failure := C.errno
+		if failure !in [C.EWOULDBLOCK, C.EINTR] {
 			C.close(descriptor)
-			return error('locking ${path}: ${reason}')
+			return error('locking ${path}: ${os.posix_get_error_msg(failure)}')
 		}
+		if watch.elapsed() > timeout {
+			C.close(descriptor)
+			return error('another drc is still opening the tunnel after ${timeout.seconds():.0f} seconds: check that ssh connects without asking anything')
+		}
+		if !announced && watch.elapsed() > notice {
+			announced = true
+			on_wait()
+		}
+		time.sleep(lock_poll)
 	}
 	return Lock{
 		descriptor: descriptor
@@ -136,8 +164,9 @@ pub fn (l Lock) release() {
 	C.close(l.descriptor)
 }
 
-// current_host returns the host remembered by the last successful `up`, or an
-// empty string when there is none.
+// current_host returns the host remembered as the default one, or an empty
+// string when there is none. An `up` with a selected container only sets it when
+// nothing was remembered yet.
 pub fn current_host() string {
 	path := os.join_path(directory() or { return '' }, current_host_file)
 	return os.read_file(path) or { return '' }.trim_space()

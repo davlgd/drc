@@ -121,7 +121,7 @@ $ drc rm                                  # removes drc-gnu
 - `--container` goes where `--host` goes: before the operands, and before the verb with `x` and `sh`.
 - With a selected container, `up` changes nothing the others rely on: neither the session, nor the remembered host unless there is none.
 - It does not take `--publish` either: changing the published ports reopens the tunnel, which would interrupt what the others are running.
-- `down` and `doctor` act on the whole host. They ignore `DRC_CONTAINER` and refuse `--container`.
+- `down` and `doctor` act on the whole host. They refuse `--container`, and a valid `DRC_CONTAINER` has no effect on them. An invalid one is refused, as with every other command.
 - `up` and `rm` still take a name as an operand. It wins over `DRC_CONTAINER`, and is refused if it contradicts `--container`.
 
 ## Testing a web server in the container

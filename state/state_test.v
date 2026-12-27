@@ -12,20 +12,24 @@ fn test_a_lock_is_held_until_it_is_released() {
 	record := State{
 		path: os.join_path(root, 'myhost.json')
 	}
-	first := record.acquire()!
+	first := record.acquire('myhost')!
+
+	notices := chan bool{cap: 10}
+	mut message := ''
+	record.acquire_within(50 * time.millisecond, 300 * time.millisecond, fn [notices] () {
+		notices <- true
+	}) or { message = err.msg() }
+	assert message.contains('still opening the tunnel'), message
+	assert notices.len == 1
+
 	taken := chan bool{cap: 1}
 	waiter := spawn fn (record State, taken chan bool) {
-		second := record.acquire() or { return }
+		second := record.acquire('myhost') or { return }
 		taken <- true
 		second.release()
 	}(record, taken)
-	select {
-		_ := <-taken {
-			assert false, 'two locks at once'
-		}
-		200 * time.millisecond {
-		}
-	}
+	time.sleep(100 * time.millisecond)
+	assert taken.len == 0
 	first.release()
 	waiter.wait()
 	assert taken.len == 1
