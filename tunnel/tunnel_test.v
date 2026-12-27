@@ -108,12 +108,14 @@ fn test_a_request_ignores_the_configuration_of_the_user() {
 
 fn test_a_path_too_long_for_the_control_socket_is_refused() {
 	// ssh would open the tunnel without it, after a long wait.
-	for length in [max_socket_path - control_suffix + 1, max_socket_path] {
-		local_socket := '/' + 'a'.repeat(length - 6) + '.sock'
-		mut message := ''
-		open('myhost', local_socket, '/run/docker.sock') or { message = err.msg() }
-		assert message.contains('too long'), length.str()
-	}
+	longest := '/' + 'a'.repeat(81) + '.sock'
+	assert longest.len == 87
+	check_path(longest)!
+	// What ssh binds while it creates the control socket.
+	assert control_socket(longest).len + control_suffix < max_socket_path
+	mut message := ''
+	open('myhost', 'a' + longest, '/run/docker.sock') or { message = err.msg() }
+	assert message.contains('at most 87'), message
 }
 
 fn test_a_tunnel_without_a_control_socket_says_what_to_do() {

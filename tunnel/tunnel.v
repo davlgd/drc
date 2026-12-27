@@ -96,10 +96,8 @@ fn found_socket(output string) ?string {
 // invocations reuse the same connection. It also listens on a control socket,
 // through which `forward` and `cancel` change the ports it forwards.
 pub fn open(host string, local_socket string, remote_socket string) !int {
+	check_path(local_socket)!
 	control := control_socket(local_socket)
-	if local_socket.len >= max_socket_path || control.len + control_suffix >= max_socket_path {
-		return error('the path of the sockets for this host, ${local_socket}, is too long: ssh needs it to stay under ${max_socket_path - control_suffix} characters, so use a shorter host alias')
-	}
 	// ssh refuses to bind a path that already exists, and a leftover from a
 	// killed tunnel is exactly what we are replacing.
 	for path in [local_socket, control] {
@@ -171,6 +169,15 @@ pub fn close(pid int) {
 	}
 }
 
+// check_path refuses a path that leaves no room for the control socket, whose name
+// is one character shorter.
+fn check_path(local_socket string) ! {
+	longest := max_socket_path - control_suffix
+	if local_socket.len > longest {
+		return error('the path of the socket for this host, ${local_socket}, is too long: ssh needs it to take at most ${longest} characters, so use a shorter host alias')
+	}
+}
+
 // tunnel_arguments are those of the ssh process that holds the tunnel.
 //
 // The control options override those of the user, who may keep connections open
@@ -184,8 +191,8 @@ fn tunnel_arguments(host string, engine_forward string, control string, log stri
 // wait_ready waits for both sockets. ssh creates the control one last, and gives
 // it its name once it listens.
 fn wait_ready(local_socket string, control string, mut process os.Process) bool {
-	deadline := time.now().add(ready_timeout)
-	for time.now() < deadline {
+	watch := time.new_stopwatch()
+	for watch.elapsed() < ready_timeout {
 		if os.exists(control) && reachable(local_socket) {
 			return true
 		}

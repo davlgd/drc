@@ -19,7 +19,7 @@ fn test_a_lock_is_held_until_it_is_released() {
 	record.acquire_within(50 * time.millisecond, 300 * time.millisecond, fn [notices] () {
 		notices <- true
 	}) or { message = err.msg() }
-	assert message.contains('still opening the tunnel'), message
+	assert message.contains('still opening the tunnel or changing its ports'), message
 	assert notices.len == 1
 
 	taken := chan bool{cap: 1}

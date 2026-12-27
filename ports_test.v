@@ -6,6 +6,7 @@ import net.unix
 import os
 import state
 import time
+import tunnel
 
 // These run the commands against a fake ssh and a fake engine. Each container is
 // a file that holds its status and its ports, and each port open on this machine
@@ -13,7 +14,9 @@ import time
 
 const fake_ssh = r'#!/bin/sh
 root=${0%/*}
+[ "$1" = -t ] && exit 0
 if [ "$1" = -N ]; then
+	line="$0 $*"
 	while [ $# -gt 1 ]; do
 		case "$1" in
 		-S) control=$2 ;;
@@ -22,7 +25,8 @@ if [ "$1" = -N ]; then
 		shift
 	done
 	: > "$control"
-	exec sleep 30
+	# Keeps the command line by which drc recognises its tunnels.
+	exec perl -e "\$0 = shift; sleep 30" "$line"
 fi
 while [ $# -gt 1 ]; do
 	case "$1" in
@@ -36,6 +40,9 @@ if [ "$operation" = cancel ]; then
 	rm -f "$root/open/$forward"
 elif grep -qxF -- "$forward" "$root/busy"; then
 	echo "mux_client_forward: forwarding request failed: Port forwarding failed"
+	exit 255
+elif grep -qxF -- "broken $forward" "$root/busy"; then
+	echo "mux_client_forward: read from master failed"
 	exit 255
 else
 	: > "$root/open/$forward"
@@ -140,10 +147,14 @@ fn answer(root string, request string) (int, string) {
 	}
 	directory := os.join_path(root, 'containers')
 	if path.starts_with('/containers/json') {
+		if os.exists(os.join_path(directory, 'drc-wedges')) {
+			return 500, '{"message":"no answer"}'
+		}
 		mut listed := []string{}
 		for name in os.ls(directory) or { [] } {
 			status := (os.read_file(os.join_path(directory, name)) or { '' }).all_before(' ')
-			listed << '{"Names":["/${name}"],"Image":"docker.io/library/alpine","State":"${status}","Status":"${status}"}'
+			// What Docker lists once the tag has moved to another image.
+			listed << '{"Names":["/${name}"],"Image":"sha256:0123","State":"${status}","Status":"${status}"}'
 		}
 		return 200, '[${listed.join(',')}]'
 	}
@@ -258,6 +269,7 @@ fn test_a_port_that_is_taken_stops_up_before_anything_is_created() {
 		})
 		listener.close()!
 		assert message.contains('${port} is already in use on this machine'), message
+		assert app.state.container == ''
 		assert !os.exists(os.join_path(host.root, 'containers', 'drc-b'))
 		// Neither the one that could be opened, nor the other half of the port.
 		assert host.open() == both(5432)
@@ -272,6 +284,80 @@ fn test_up_does_not_succeed_when_a_port_it_was_asked_for_is_closed() {
 			up_action(mut app, ['alpine', 'short'])!
 		})
 		assert message.contains('8080'), message
+		assert host.open() == []
+	})!
+	// Nothing is known of the ports once the engine fails.
+	with_host([], fn (host Host, mut app App) ! {
+		app.published_ports = [8080]
+		message := failure_of(fn [mut app] () ! {
+			up_action(mut app, ['alpine', 'wedges'])!
+		})
+		assert message.contains('8080'), message
+	})!
+}
+
+fn test_a_port_is_refused_when_a_program_has_it_on_every_interface() {
+	// ssh would take the loopback from it on macOS.
+	with_host([], fn (host Host, mut app App) ! {
+		port, mut listener := taken(.ip, '0.0.0.0')!
+		message := failure_of(fn [mut app, port] () ! {
+			app.open_port(port)!
+		})
+		listener.close()!
+		assert message.contains('already in use'), message
+		assert host.was_asked_nothing()
+	})!
+}
+
+fn test_an_address_does_not_stay_open_without_the_other() {
+	with_host([], fn (host Host, mut app App) ! {
+		host.refuses(['broken [::1]:8080'])!
+		message := failure_of(fn [mut app] () ! {
+			app.open_port(8080)!
+		})
+		assert message.contains('read from master failed'), message
+		assert host.open() == []
+		assert state.load('myhost')!.ports == []
+	})!
+}
+
+fn test_the_ports_of_a_tunnel_opened_by_an_older_drc_are_kept() {
+	with_host([8080], fn (host Host, mut app App) ! {
+		os.rm(app.state.local_socket().replace('.sock', '.ctl'))!
+		host.has('drc-a', 'exited', 8080)!
+		app.published_ports = [8080]
+		up_action(mut app, ['alpine', 'a'])!
+		assert state.load('myhost')!.ports == [8080]
+
+		app.published_ports = [5432]
+		message := failure_of(fn [mut app] () ! {
+			up_action(mut app, ['alpine', 'b'])!
+		})
+		assert message.contains('drc down'), message
+		assert state.load('myhost')!.ports == [8080]
+	})!
+}
+
+fn test_enter_opens_the_ports_of_a_container_that_had_stopped() {
+	with_host([], fn (host Host, mut app App) ! {
+		host.has('drc-a', 'exited', 8080)!
+		app.selection = Selection{'drc-a', container_variable}
+		enter_action(mut app, [])!
+		assert host.open() == both(8080)
+	})!
+}
+
+fn test_rm_closes_the_ports_even_if_the_session_stays_recorded() {
+	with_host([8080], fn (host Host, mut app App) ! {
+		host.runs('drc-a', 8080)!
+		app.move_session('drc-a')!
+		path := os.join_path(state.directory()!, 'myhost.json')
+		// Nothing can be written any more.
+		os.mkdir('${path}.${os.getpid()}.tmp')!
+		message := failure_of(fn [mut app] () ! {
+			remove_action(mut app, ['a'])!
+		})
+		assert message.contains('was removed, but'), message
 		assert host.open() == []
 	})!
 }
@@ -354,10 +440,21 @@ fn test_the_ports_come_back_with_the_tunnel() {
 		app.state.pid = 0
 		app.state.save()!
 		app.connect()!
-		pid := state.load('myhost')!.pid
-		os.system_args(['kill', pid.str()])
 		assert host.open() == both(8080)
 		assert state.load('myhost')!.ports == [8080]
+
+		// A tunnel that no state names any more would keep them.
+		lost := state.load('myhost')!.pid
+		assert tunnel.is_ours(lost, 'myhost', app.state.local_socket())
+		os.rm(os.join_path(state.directory()!, 'myhost.json'))!
+		mut late := new_app('myhost')!
+		late.state.socket = '/run/docker.sock'
+		late.connect()!
+		defer {
+			tunnel.close(late.state.pid)
+		}
+		assert late.state.pid != lost
+		assert !tunnel.is_ours(lost, 'myhost', app.state.local_socket())
 	})!
 }
 
@@ -422,15 +519,22 @@ fn test_only_ports_that_exist_are_accepted() {
 	}
 }
 
+fn test_status_names_the_image_that_up_expects() {
+	with_host([], fn (host Host, mut app App) ! {
+		host.runs('drc-a', 8080)!
+		assert published_containers(client_of(app))!.map(it.image) == ['docker.io/library/alpine']
+	})!
+}
+
 fn test_status_tells_the_ports_that_answer_from_the_others() {
 	containers := [
 		Published{'drc-a', 'alpine', [8080, 8081]},
 		Published{'drc-c', 'alpine', [5432]},
 	]
-	lines := published_lines(containers, [8080, 8081, 9090])
+	lines := published_lines('myhost', containers, [8080, 8081, 9090])
 	assert lines.len == 3
 	assert lines[0] == '8080, 8081 by drc-a, reachable on localhost here'
-	assert lines[1].starts_with('5432 by drc-c, not reachable here: `drc --container c up alpine`')
+	assert lines[1].starts_with('5432 by drc-c, not reachable here: `drc --host myhost --container c up alpine`')
 	assert lines[2].starts_with('9090 by no container')
-	assert published_lines(containers[..1], [8080, 8081]).len == 1
+	assert published_lines('myhost', containers[..1], [8080, 8081]).len == 1
 }

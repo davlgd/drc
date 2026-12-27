@@ -159,7 +159,7 @@ The port is bound to the host's **loopback interface only**, never to a public o
 
 ## Troubleshooting
 
-**`ssh did not forward …`** — drc detaches ssh, so ssh cannot ask you anything. A key with a passphrase needs an agent: `ssh-add`. Check that plain `ssh <host>` connects without prompting; the error carries ssh's own diagnostics.
+**`ssh did not forward …`** — drc detaches ssh, so ssh cannot ask you anything. A key with a passphrase needs an agent: `ssh-add`. Check that `ssh -S none <host>` connects without prompting (`-S none` sets aside a connection that `ControlMaster` keeps open, which drc does not use); the error carries ssh's own diagnostics.
 
 **Commands hang, or the tunnel looks stale** — `drc down` closes every tunnel to that host, including any left behind by a deleted state file, and the next command opens a fresh one. `status` reports without opening anything, so it will not undo a `down`.
 

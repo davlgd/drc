@@ -38,17 +38,19 @@ fn up_action(mut app App, args []string) !int {
 	}
 	previous := app.move_session(name)!
 
-	app.announce_ports(client, name, own)
+	// Before anything that fails: the container runs and the session has moved.
+	for note in up_notes(app.selection, name, previous, app.host, resolve_host('')) {
+		eprintln('drc: ${note}')
+	}
+
+	is_checked := app.announce_ports(client, name, own)
 	// The ports asked for are part of what `up` promises.
-	unreachable := ports.filter(it !in app.state.ports)
+	unreachable := ports.filter(!is_checked || it !in app.state.ports)
 	if unreachable.len > 0 {
 		return error('${name} was started, but not everything it publishes is reachable here: ${join_ports(unreachable)}')
 	}
 
 	println('${name} (${image}) ready on ${app.host}')
-	for note in up_notes(app.selection, name, previous, app.host, resolve_host('')) {
-		eprintln('drc: ${note}')
-	}
 	return 0
 }
 
@@ -81,15 +83,16 @@ fn (mut a App) start(mut client engine.Client, name string, image string, ports 
 
 // announce_ports updates the ports after a change to a container that has the
 // ports `own`, and says on stderr which of them do not answer here. Those of the
-// other containers are left to `status`.
-fn (mut a App) announce_ports(client &engine.Client, name string, own []int) {
+// other containers are left to `status`. It returns false when nothing is known.
+fn (mut a App) announce_ports(client &engine.Client, name string, own []int) bool {
 	failures := a.sync_ports(client, own) or {
 		eprintln('drc: the published ports are not up to date here: ${err.msg()}')
-		return
+		return false
 	}
 	for failure in failures.filter(it.container in ['', name]) {
 		eprintln('drc: ${failure.msg()}')
 	}
+	return true
 }
 
 // up_notes says where the next commands go when that may surprise: this client,
@@ -263,7 +266,7 @@ fn status_action(mut app App, _args []string) !int {
 		return 0
 	}
 	println('engine     ${engine_name(app.state.socket)} ${engine_version}')
-	for line in published_lines(published_containers(client)!, app.state.ports) {
+	for line in published_lines(app.host, published_containers(client)!, app.state.ports) {
 		println('published  ${line}')
 	}
 	return 0
@@ -282,11 +285,13 @@ fn remove_action(mut app App, args []string) !int {
 	ports := client.container_creation(name)!.ports
 	client.remove_container(name)!
 
+	// First, since the container is gone whatever happens next.
+	app.announce_ports(client, name, ports)
+
 	app.forget_container(name) or {
 		return error('${name} was removed, but is still recorded as the session: ${err.msg()}')
 	}
 	println('${name} removed')
-	app.announce_ports(client, name, ports)
 	return 0
 }
 

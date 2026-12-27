@@ -50,9 +50,9 @@ fn published_containers(client &engine.Client) ![]Published {
 	mut containers := []Published{}
 	for container in client.list_containers(name_prefix)!.filter(it.is_running) {
 		// One removed since then has no ports either.
-		ports := client.container_creation(container.name)!.ports
-		if ports.len > 0 {
-			containers << Published{container.name, container.image, ports}
+		creation := client.container_creation(container.name)!
+		if creation.ports.len > 0 {
+			containers << Published{container.name, creation.image, creation.ports}
 		}
 	}
 	return containers
@@ -97,6 +97,13 @@ fn (mut a App) change_ports(client &engine.Client, own []int) ![]PortFailure {
 	a.reload()!
 	containers := published_containers(client)!
 	wanted := all_ports(containers)
+	tunnel.check_control(a.host, a.state.local_socket()) or {
+		if a.state.ports.len == wanted.len && a.state.ports.all(it in wanted) {
+			// Opened by an older drc, which asked for these ports from the start.
+			return []
+		}
+		return err
+	}
 	mut failures := []PortFailure{}
 
 	mut closing := a.state.ports.filter(it !in wanted)
@@ -119,13 +126,19 @@ fn (mut a App) change_ports(client &engine.Client, own []int) ![]PortFailure {
 
 fn (mut a App) open_port(port int) ! {
 	if port !in a.state.ports {
+		if tunnel.is_answered(port) {
+			return error('port ${port} is already in use on this machine')
+		}
 		mut ports := a.state.ports.clone()
 		ports << port
 		a.record_ports(ports)!
 	}
 	tunnel.forward(a.host, a.state.local_socket(), port) or {
-		a.record_ports(a.state.ports.filter(it != port))!
-		return err
+		reason := err.msg()
+		// One of the two addresses may be open. It stays recorded if it cannot
+		// be closed.
+		a.close_port(port) or { return error('${reason}, and ${err.msg()}') }
+		return error(reason)
 	}
 }
 
@@ -154,6 +167,11 @@ fn (mut a App) reserve_ports(client &engine.Client, name string, ports []int) ! 
 		turn.release()
 	}
 	a.reload()!
+	if ports.all(it in a.state.ports) {
+		// The next sync_ports checks them.
+		return
+	}
+	tunnel.check_control(a.host, a.state.local_socket())!
 	for port in ports {
 		a.open_port(port)!
 	}
@@ -171,7 +189,7 @@ fn (mut a App) record_ports(ports []int) ! {
 }
 
 // published_lines tells, for `status`, which ports answer on this machine.
-fn published_lines(containers []Published, forwarded []int) []string {
+fn published_lines(host string, containers []Published, forwarded []int) []string {
 	mut lines := []string{}
 	for container in containers {
 		reachable := container.ports.filter(it in forwarded)
@@ -181,7 +199,7 @@ fn published_lines(containers []Published, forwarded []int) []string {
 		}
 		if missing.len > 0 {
 			name := container.name.trim_string_left(name_prefix)
-			lines << '${join_ports(missing)} by ${container.name}, not reachable here: `drc ${container_flag} ${name} up ${container.image}` tries again and says why'
+			lines << '${join_ports(missing)} by ${container.name}, not reachable here: `drc --host ${host} ${container_flag} ${name} up ${container.image}` tries again and says why'
 		}
 	}
 	published := all_ports(containers)

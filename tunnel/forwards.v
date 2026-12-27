@@ -21,7 +21,7 @@ fn control_socket(local_socket string) string {
 //
 // One address is enough when the other cannot be used at all: this machine may
 // have no IPv6, or ssh be told to use nothing else. It is not when another
-// program holds the other one.
+// program holds the other one. After an error, one of them may be open.
 pub fn forward(host string, local_socket string, port int) ! {
 	mut opened := false
 	for address in [ipv4_loopback, ipv6_loopback] {
@@ -36,9 +36,6 @@ pub fn forward(host string, local_socket string, port int) ! {
 		// ssh only gives the reason to its log.
 		obstacle := bind_error(address, port)
 		if obstacle == C.EADDRINUSE {
-			if opened {
-				cancel(host, local_socket, port) or {}
-			}
 			return error('port ${port} is already in use on this machine, at ${address}')
 		}
 		if obstacle == C.EACCES {
@@ -48,6 +45,18 @@ pub fn forward(host string, local_socket string, port int) ! {
 	if !opened {
 		return error('ssh could not open port ${port} on this machine')
 	}
+}
+
+// is_answered tells whether a program already answers on a port of this machine.
+// ssh is not enough to know: on macOS and the BSDs, it can take the loopback
+// addresses from a program that listens on all of them.
+pub fn is_answered(port int) bool {
+	for address in [ipv4_loopback, ipv6_loopback] {
+		mut conn := net.dial_tcp('${address}:${port}') or { continue }
+		conn.close() or {}
+		return true
+	}
+	return false
 }
 
 // bind_error tells what prevents a program from listening on a port of this
@@ -73,13 +82,18 @@ pub fn cancel(host string, local_socket string, port int) ! {
 	}
 }
 
-// request asks the ssh process that holds the tunnel to change its forwards.
-fn request(operation string, host string, local_socket string, address string, port int) !os.Result {
-	control := control_socket(local_socket)
-	if !os.exists(control) {
+// check_control fails when the tunnel does not take requests.
+pub fn check_control(host string, local_socket string) ! {
+	if !os.exists(control_socket(local_socket)) {
 		return error('the tunnel to ${host} is closed, or was opened by an older drc: run `drc down`, then the same command again')
 	}
-	return os.exec(request_command(ssh_path()!, operation, host, control, address, port))
+}
+
+// request asks the ssh process that holds the tunnel to change its forwards.
+fn request(operation string, host string, local_socket string, address string, port int) !os.Result {
+	check_control(host, local_socket)!
+	return os.exec(request_command(ssh_path()!, operation, host, control_socket(local_socket),
+		address, port))
 }
 
 // request_command builds the ssh call that changes a forward.

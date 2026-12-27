@@ -124,7 +124,7 @@ const lock_poll = 20 * time.millisecond
 // the tunnel, and the record of it.
 pub fn (s &State) acquire(host string) !Lock {
 	return s.acquire_within(notice_delay, lock_timeout, fn [host] () {
-		eprintln('drc: waiting for another drc that is opening the tunnel to ${host}')
+		eprintln('drc: waiting for another drc that is opening the tunnel to ${host} or changing its ports')
 	}) or { return error('${host}: ${err.msg()}') }
 }
 
@@ -146,7 +146,7 @@ fn (s &State) acquire_within(notice time.Duration, timeout time.Duration, on_wai
 		}
 		if watch.elapsed() > timeout {
 			C.close(descriptor)
-			return error('another drc is still opening the tunnel after ${timeout.seconds():.0f} seconds: check that ssh connects without asking anything')
+			return error('another drc is still opening the tunnel or changing its ports after ${timeout.seconds():.0f} seconds: check that ssh connects without asking anything, or run `drc down` if the engine no longer answers')
 		}
 		if !announced && watch.elapsed() > notice {
 			announced = true
