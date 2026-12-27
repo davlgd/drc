@@ -7,7 +7,8 @@ import tunnel
 import x.json2
 
 // What `ls --json` and `status --json` print. Scripts rely on it: a key is never
-// renamed nor removed, and null stands for what is not known.
+// renamed nor removed, and null stands for what is not known, or for the image of a
+// container that was not made from one.
 
 // PortReport is a port of a container, and the one that leads to it here.
 struct PortReport {
@@ -159,6 +160,8 @@ fn (a &App) known_container(name string, containers []ContainerReport) ?Containe
 // read it. `up` opens the ports first, so those of a container that was seen running
 // before this call are there.
 fn (a &App) open_ports() []int {
+	// Without it, the first record will do: each port is still checked below, and only
+	// one opened since then would be missed.
 	current := state.load(a.host) or { a.state }
 	return current.ports.filter(tunnel.is_open(it))
 }
