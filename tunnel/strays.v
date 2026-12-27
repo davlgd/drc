@@ -19,8 +19,8 @@ fn strays(host string, local_socket string, tracked int) []int {
 	for line in listing.output.split_into_lines() {
 		trimmed := line.trim_space()
 		pid := trimmed.all_before(' ')
-		command_line := trimmed.all_after(' ')
-		if !is_our_tunnel(command_line, host, local_socket) {
+		arguments := trimmed.all_after(' ')
+		if !is_our_tunnel(arguments, host, local_socket) {
 			continue
 		}
 		number := pid.int()
@@ -35,11 +35,7 @@ fn strays(host string, local_socket string, tracked int) []int {
 // recorded weeks ago may since have been recycled by an unrelated process of
 // the same user, and killing that would be drc's fault.
 pub fn is_ours(pid int, host string, local_socket string) bool {
-	result := os.exec(['ps', '-p', pid.str(), '-o', 'args='])
-	if result.exit_code != 0 {
-		return false
-	}
-	return is_our_tunnel(result.output.trim_space(), host, local_socket)
+	return is_our_tunnel(command_line(pid), host, local_socket)
 }
 
 // is_our_tunnel recognises a command line drc could have produced. The

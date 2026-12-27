@@ -29,14 +29,22 @@ const exit_timeout = time.second
 // terminate stops the process and waits for its exit, because the tunnel that
 // replaces this one opens the same ports. SIGTERM is usually enough, since ssh has no
 // work to finish. One that is suspended or stuck is killed: the next tunnel removes
-// the sockets it leaves behind.
+// the sockets it leaves behind. The pid may belong to another program by then, which
+// its command line tells.
 fn terminate(pid int) {
-	for signal in [sigterm, sigkill] {
-		C.kill(pid, signal)
-		if has_exited(pid) {
-			return
-		}
+	target := command_line(pid)
+	C.kill(pid, sigterm)
+	if !has_exited(pid) && target != '' && command_line(pid) == target {
+		C.kill(pid, sigkill)
+		has_exited(pid)
 	}
+}
+
+// command_line returns the program that a process runs with its arguments, or nothing
+// when it cannot be read.
+fn command_line(pid int) string {
+	result := os.exec(['ps', '-p', pid.str(), '-o', 'args='])
+	return if result.exit_code == 0 { result.output.trim_space() } else { '' }
 }
 
 // is_zombie tells whether a process has ended without its status being read.

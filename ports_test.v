@@ -318,6 +318,25 @@ fn test_up_adds_its_ports_and_rm_only_closes_those() {
 	})!
 }
 
+fn test_a_forwarded_port_that_answers_is_left_open() {
+	with_host([], fn (host Host, mut app App) ! {
+		// Stands for the ssh that listens, with a server behind it.
+		port, mut listener := taken(.ip, '127.0.0.1')!
+		host.runs('drc-a', port)!
+		host.opened(port)!
+		app.state.ports = [port]
+		app.state.save()!
+		app.published_ports = [port]
+		assert up_action(mut app, ['alpine', 'a'])! == 0
+		app.published_ports = [database]
+		assert up_action(mut app, ['alpine', 'b'])! == 0
+		listener.close()!
+		assert host.open() == both(port, database)
+		// Closing it, even for a moment, would interrupt what goes through it.
+		assert !os.read_file(os.join_path(host.root, 'requests'))!.contains('cancel')
+	})!
+}
+
 fn test_up_can_be_repeated_and_restarts_what_had_stopped() {
 	with_host([], fn (host Host, mut app App) ! {
 		host.has('drc-a', 'exited', web)!
@@ -761,6 +780,18 @@ fn test_rm_closes_the_ports_of_a_container_that_is_already_gone() {
 		})
 		assert message.contains('No such container'), message
 		assert host.open() == []
+	})!
+}
+
+fn test_up_says_that_the_container_runs_when_the_session_cannot_move() {
+	with_host([], fn (host Host, mut app App) ! {
+		path := os.join_path(state.directory()!, 'myhost.json')
+		// Nothing can be written any more.
+		os.mkdir('${path}.${os.getpid()}.tmp')!
+		message := failure_of(fn [mut app] () ! {
+			up_action(mut app, ['alpine', 'a'])!
+		})
+		assert message.contains('drc-a was started, but could not be recorded as the session'), message
 	})!
 }
 

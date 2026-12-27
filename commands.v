@@ -36,7 +36,9 @@ fn up_action(mut app App, args []string) !int {
 		app.announce_ports(client, name, [])
 		return err
 	}
-	previous := app.move_session(name)!
+	previous := app.move_session(name) or {
+		return error('${name} was started, but could not be recorded as the session, and any port it publishes may not be reachable here: ${err.msg()} (run the same command again)')
+	}
 
 	// Before anything that fails: the container runs and the session has moved.
 	for note in up_notes(app.selection, name, previous, app.host, resolve_host('')) {

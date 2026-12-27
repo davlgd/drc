@@ -173,11 +173,12 @@ fn test_closing_a_tunnel_of_another_drc_that_still_runs_does_not_wait_for_nothin
 	assert !process_exists(child) || is_zombie(child)
 }
 
-fn test_a_tunnel_that_does_not_stop_when_asked_is_killed() {
+// shell_with runs a shell that handles SIGTERM as told, and never ends by itself.
+fn shell_with(handler string) !&os.Process {
 	ready := os.join_path(os.temp_dir(), 'drc${os.getpid()}-ready')
 	mut child := os.new_process(os.find_abs_path_of_executable('sh')!)
-	// What is ignored stays so in the program that replaces the shell.
-	child.set_args(['-c', 'trap "" TERM; : > "$1"; exec sleep 30', 'sh', ready])
+	child.set_args(['-c', 'trap "${handler}" TERM; : > "$1"; while :; do sleep 0.1; done', 'sh',
+		ready])
 	child.use_stdio_ctl = true
 	child.run()
 	watch := time.new_stopwatch()
@@ -185,6 +186,21 @@ fn test_a_tunnel_that_does_not_stop_when_asked_is_killed() {
 		time.sleep(5 * time.millisecond)
 	}
 	os.rm(ready)!
+	return child
+}
+
+fn test_a_tunnel_that_does_not_stop_when_asked_is_killed() {
+	child := shell_with('')!
 	close(child.pid)
 	assert !process_exists(child.pid)
+}
+
+fn test_another_program_that_took_the_pid_is_not_killed() {
+	// The same pid, with another program once SIGTERM is received.
+	mut child := shell_with('exec sleep 30')!
+	close(child.pid)
+	assert process_exists(child.pid) && !is_zombie(child.pid)
+	child.signal_kill()
+	child.wait()
+	child.close()
 }
