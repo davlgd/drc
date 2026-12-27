@@ -36,10 +36,14 @@ fn dispatch(cmd Command, min int, max int, action Action) {
 	selection.check_verb_use(cmd.name) or { fail(err) }
 	mut app := new_app(resolve_host(host)) or { fail(err) }
 	app.selection = selection
-	// Only `up` declares this flag; everywhere else the list is empty.
-	app.published_ports = cmd.flags.get_strings('publish') or { [] }
+	app.read_flags(cmd)
 	code := action(mut app, cmd.args) or { fail(err) }
 	exit(code)
+}
+
+// read_flags keeps the flags that only some verbs declare. The others leave them empty.
+fn (mut a App) read_flags(cmd Command) {
+	a.published_ports = cmd.flags.get_strings('publish') or { [] }
 }
 
 // GlobalFlag is a flag that says where a command goes. A value that is missing
@@ -126,6 +130,26 @@ fn verb_index(arguments []string) ?int {
 		}
 	}
 	return none
+}
+
+// spelled_out writes in full the short flags that hold their value. For one as short
+// as `-p=80` or `-H=a`, the `cli` of V 0.5.3 takes the next argument instead.
+fn spelled_out(arguments []string) []string {
+	verb := verb_index(arguments) or { arguments.len }
+	name := arguments[verb] or { '' }
+	mut written := arguments.clone()
+	for index, argument in arguments {
+		if index > verb && name in spellings(drc_command().commands.filter(it.disable_flags)) {
+			// The rest belongs to the container.
+			break
+		}
+		if argument.starts_with('-H=') {
+			written[index] = '--host=' + argument.all_after_first('=')
+		} else if argument.starts_with('-p=') && index > verb && name == 'up' {
+			written[index] = '--publish=' + argument.all_after_first('=')
+		}
+	}
+	return written
 }
 
 // check_verb refuses an unknown verb. `cli` skips the words it does not know

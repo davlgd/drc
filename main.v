@@ -17,7 +17,9 @@ fn main() {
 	check_global_flags(os.args[1..]) or { fail(err) }
 	check_verb(os.args[1..]) or { fail(err) }
 	drc.setup()
-	drc.parse(os.args)
+	mut arguments := [os.args[0]]
+	arguments << spelled_out(os.args[1..])
+	drc.parse(arguments)
 }
 
 // drc_command builds the command tree. It is separated from `main` so the

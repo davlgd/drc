@@ -73,14 +73,20 @@ pub fn is_open(port int) bool {
 		|| bind_error(ipv6_loopback, port) == C.EADDRINUSE
 }
 
-// free_port returns a port that no program of this machine uses, and that is not
-// one of those excluded.
+// is_free tells whether drc could open a port of this machine.
+pub fn is_free(port int) bool {
+	return !is_answered(port)
+		&& [ipv4_loopback, ipv6_loopback].all(bind_error(it, port) !in [C.EADDRINUSE, C.EACCES])
+}
+
+// free_port returns a port that drc could open, and that is not one of those
+// excluded.
 pub fn free_port(excluded []int) !int {
 	for _ in 0 .. 20 {
 		mut listener := net.listen_tcp(.ip, '${ipv4_loopback}:0')!
 		port := int(listener.addr()!.port()!)
 		listener.close()!
-		if port !in excluded && !is_open(port) && !is_answered(port) {
+		if port !in excluded && is_free(port) {
 			return port
 		}
 	}

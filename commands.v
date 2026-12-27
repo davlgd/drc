@@ -82,8 +82,19 @@ fn (mut a App) start(mut client engine.Client, name string, image string, asked 
 	}
 	ports := a.existing_ports(name, asked, existing.ports)!
 	a.reserve_ports(client, name, ports)!
-	client.start_container(name) or { return a.start_failure(err) }
+	a.restart(client, name)!
 	return existing.ports, ports
+}
+
+// restart starts a container that exists, unless it runs already. The user may not
+// have chosen its ports, and cannot change them.
+fn (a &App) restart(client &engine.Client, name string) ! {
+	client.start_container(name) or {
+		if engine.is_port_taken(err) {
+			return error('${a.start_failure(err).msg()} (free that port on ${a.host}, or remove the container and what it holds with ${removal(a.host, name)})')
+		}
+		return err
+	}
 }
 
 // start_failure makes clear on which machine a port is in use.
@@ -105,8 +116,9 @@ fn (mut a App) create(mut client engine.Client, name string, image string, asked
 		attempts--
 		mut ports := a.reserve_ports(client, name, asked)!
 		client.ensure_image(image)!
-		// Another drc may have closed them during a long pull.
-		ports = a.reserve_ports(client, name, ports)!
+		// Another drc may have closed them during a long pull. One that drc had picked
+		// and that was taken since is picked again; one that was asked for fails again.
+		ports = a.reserve_ports(client, name, ports) or { a.reserve_ports(client, name, asked)! }
 		id := client.create_container(name, image, keep_alive[..], ports)!
 		client.start_container(name) or {
 			if !engine.is_port_taken(err) {
@@ -235,7 +247,7 @@ fn enter_action(mut app App, _args []string) !int {
 	// Make sure the container is running before handing over to ssh, which
 	// would otherwise report the engine's error instead of drc's.
 	mut client := app.connect()!
-	client.start_container(container)!
+	app.restart(client, container)!
 	// One that was stopped had its ports closed.
 	creation := client.container_creation(container) or {
 		// The shell does not need them, so this is not a reason to refuse it.

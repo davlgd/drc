@@ -66,20 +66,28 @@ fn publish_usage(value string) string {
 }
 
 // existing_ports returns the ports of a container that are those asked for. When
-// drc was to pick one, any that leads to the right place will do: preferably one
-// that can be opened here.
+// drc was to pick one, any other that leads to the right place will do: preferably
+// one that can be opened here.
 fn (a &App) existing_ports(name string, asked []engine.Port, published []engine.Port) ![]engine.Port {
 	mut ports := []engine.Port{}
-	for port in asked {
-		found := published.filter(it.container == port.container && port.host in [0, it.host])
+	for port in asked.filter(it.host != 0) {
+		if port !in published {
+			return error(refusal(a.host, name, port, published))
+		}
+		ports << port
+	}
+	for port in asked.filter(it.host == 0) {
+		found := published.filter(it.container == port.container)
 		if found.len == 0 {
 			return error(refusal(a.host, name, port, published))
 		}
-		usable := found.filter(it.host in a.state.ports
-			|| (!tunnel.is_open(it.host) && !tunnel.is_answered(it.host)))
-		chosen := if usable.len > 0 { usable[0] } else { found[0] }
-		if chosen !in ports {
-			ports << chosen
+		// The one that drc picked, when another was asked for by its number.
+		others := found.filter(it !in ports)
+		usable := others.filter(it.host in a.state.ports || tunnel.is_free(it.host))
+		if usable.len > 0 {
+			ports << usable[0]
+		} else if others.len > 0 {
+			ports << others[0]
 		}
 	}
 	return ports
@@ -92,7 +100,7 @@ fn refusal(host string, name string, port engine.Port, published []engine.Port) 
 	if others.len > 0 {
 		return '${name} already exists and publishes its port ${port.container} on ${others.join(', ')}, not on ${port.host}: use that one, or remove the container with ${removal(host, name)}, or pick another name'
 	}
-	return '${name} already exists and does not publish its port ${port.container}, which only a new container can: remove it with ${removal(host, name)} or pick another name'
+	return '${name} already exists and does not publish its port ${port.container} on a fixed port of 127.0.0.1, which only a new container can: remove it with ${removal(host, name)} or pick another name'
 }
 
 // picked_lines tells which ports were found for those that drc was to pick.
