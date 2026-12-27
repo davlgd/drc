@@ -19,8 +19,8 @@ fn strays(host string, local_socket string, tracked int) []int {
 	for line in listing.output.split_into_lines() {
 		trimmed := line.trim_space()
 		pid := trimmed.all_before(' ')
-		arguments := trimmed.all_after(' ')
-		if !is_our_tunnel(arguments, host, local_socket) {
+		started_as := trimmed.all_after(' ')
+		if !is_our_tunnel(started_as, host, local_socket) {
 			continue
 		}
 		number := pid.int()
