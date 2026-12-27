@@ -85,8 +85,8 @@ $ drc rm                          # done
 | `sh '<line>'` | run one quoted shell line in it (pipes, redirections) |
 | `cp <src> <dst>` | copy a file or directory; `:` marks the container side |
 | `enter` | open an interactive shell |
-| `ls` | list the containers drc manages |
-| `status` | show the tunnel, the session container, the selected one, and the ports each container publishes |
+| `ls` | list the containers drc manages; `--json` for scripts |
+| `status` | show the tunnel, the session container, the selected one, and the ports each container publishes; `--json` for scripts |
 | `rm [name]` | remove a container (by default the selected one, or else the session one) |
 | `down` | close the SSH tunnels to the host, keeping containers |
 | `doctor` | check the host and explain what to fix |
@@ -148,6 +148,38 @@ $ drc up --publish :8080 debian b         # `up` says which port it picked, and 
 The flag is repeatable — `--publish 8080 --publish 5432` — and `-p` is its short form. The ports of every running container of drc on the host are forwarded, not only those of the session one, and `status` lists them while the tunnel is open. `rm` closes those of the container it removes.
 
 The port is bound to the host's **loopback interface only**, never to a public one: the container is not exposed on the remote network, and reaching it is the tunnel's job. A container only gets its ports when it is created, so `up --publish` refuses one that already exists without them. It also stops before creating anything when the port is already in use on your machine. The same number is used on the host: when a program there already has it, `up` fails, and removes the container if it had just created it. For a number that drc picked for a new container, it first tries others, three in all.
+
+## Scripting
+
+`ls --json` and `status --json` print one JSON document on stdout, and nothing else there. Warnings and errors go to stderr, and the exit code is 1 when there is no document:
+
+```console
+$ drc ls --json | jq '.[1]'
+{
+  "name": "drc-b",
+  "image": "docker.io/library/alpine",
+  "status": "Up 8 seconds",
+  "running": true,
+  "session": true,
+  "selected": false,
+  "ports": [
+    {
+      "local": 8081,
+      "container": 8080,
+      "reachable": true
+    }
+  ]
+}
+
+$ drc status --json | jq '.session.name, .tunnel_open'
+"drc-b"
+true
+```
+
+- `ports` lists what the container publishes the way `up --publish` does, on `127.0.0.1` of the host and under a fixed number: `localhost:<local>` leads to its port `<container>` when `reachable` is true. Other ports, that another client may have published, are not listed.
+- `status` holds `host`, `tunnel_open`, `engine`, `engine_socket`, `session` and `selected`. The last two describe a container as `ls` does, or are `null` when none is recorded or selected. The other containers are only in `ls`.
+- `null` means that drc does not know. Like the text one, `status --json` never opens a tunnel: when it is closed, only the names of the containers are known, and `ls --json` tells the rest.
+- A session or selected container that is not on the host, because someone removed it for example, is still named by `status`, with `running` at `false` and `image` at `null`.
 
 ## Advanced
 

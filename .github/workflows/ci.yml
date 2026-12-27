@@ -71,6 +71,7 @@ jobs:
         run: |
           ./drc --host myhost --container gnu status | grep -F 'drc-gnu (--container)'
           DRC_CONTAINER=gnu ./drc --host myhost status | grep -F 'drc-gnu (DRC_CONTAINER)'
+          ./drc --host myhost --container gnu status --json | jq -e '.host == "myhost" and .tunnel_open == false and .selected.name == "drc-gnu" and .session == null'
 
   # The oldest V the documentation promises. Its formatter and vet may disagree
   # with the latest ones, so only what a user needs is checked.

@@ -295,6 +295,11 @@ fn enter_action(mut app App, _args []string) !int {
 // list_action shows the containers drc manages on this host.
 fn list_action(mut app App, _args []string) !int {
 	mut client := app.connect()!
+	if app.json {
+		println(as_json(app.container_reports(client)!)!)
+		return 0
+	}
+
 	containers := client.list_containers(name_prefix)!
 	if containers.len == 0 {
 		println('no drc container on ${app.host}')
@@ -324,6 +329,11 @@ fn list_marker(name string, session string, selected string) string {
 
 // status_action summarises what drc currently holds for this host.
 fn status_action(mut app App, _args []string) !int {
+	if app.json {
+		println(as_json(app.status_report())!)
+		return 0
+	}
+
 	container := if app.state.container == '' { '-' } else { app.state.container }
 	println('host       ${app.host}')
 	println('state      ${state.directory() or { '?' }}')

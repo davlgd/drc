@@ -1,0 +1,162 @@
+module main
+
+import encoding.utf8
+import engine
+import tunnel
+import x.json2
+
+// What `ls --json` and `status --json` print. Scripts rely on it: a key is never
+// renamed nor removed, and null stands for what is not known.
+
+// PortReport is a port of a container, and the one that leads to it here.
+struct PortReport {
+	local     int
+	container int
+	reachable bool
+}
+
+struct ContainerReport {
+	name     string
+	image    ?string @[json_null]
+	status   ?string @[json_null]
+	running  ?bool   @[json_null]
+	session  bool
+	selected bool
+	ports    ?[]PortReport @[json_null]
+}
+
+struct StatusReport {
+	host          string
+	tunnel_open   bool
+	engine        ?string          @[json_null]
+	engine_socket ?string          @[json_null]
+	session       ?ContainerReport @[json_null]
+	selected      ?ContainerReport @[json_null]
+}
+
+// container_reports describes the containers of drc on the host.
+fn (a &App) container_reports(client &engine.Client) ![]ContainerReport {
+	open := a.open_ports()
+	mut reports := []ContainerReport{}
+	for container in client.list_containers(name_prefix)! {
+		partial := ContainerReport{
+			name:     container.name
+			status:   container.status
+			running:  container.is_running
+			session:  container.name == a.state.container
+			selected: container.name == a.selection.name
+		}
+		// Not the image of the list, which is a mere number once the tag has moved
+		// to another one.
+		creation := client.container_creation(container.name) or {
+			// The others are worth telling about.
+			eprintln('drc: the image and the ports of ${container.name} are not known: ${err.msg()}')
+			reports << partial
+			continue
+		}
+		if !creation.exists {
+			// Removed since the list was made.
+			continue
+		}
+		mut ports := []PortReport{}
+		for port in creation.ports {
+			ports << PortReport{
+				local:     port.host
+				container: port.container
+				// One that is stopped may share its number with another that runs.
+				reachable: container.is_running && port.host in open
+			}
+		}
+		reports << ContainerReport{
+			...partial
+			image: if creation.image == '' { ?string(none) } else { creation.image }
+			ports: ports
+		}
+	}
+	return reports
+}
+
+// status_report tells what is known without opening a tunnel, as `status` does. What
+// the engine does not say is no reason to hide the rest.
+fn (a &App) status_report() StatusReport {
+	recorded := StatusReport{
+		host:          a.host
+		engine_socket: if a.state.socket == '' { ?string(none) } else { a.state.socket }
+		session:       a.unknown_container(a.state.container)
+		selected:      a.unknown_container(a.selection.name)
+	}
+	if !tunnel.alive(a.state.local_socket(), a.state.pid) {
+		return recorded
+	}
+	client := engine.new(a.state.local_socket())
+	engine_version := client.version() or {
+		eprintln('drc: the engine is unreachable, run `drc --host ${a.host} doctor` for the details: ${err.msg()}')
+		return StatusReport{
+			...recorded
+			tunnel_open: true
+		}
+	}
+	answered := StatusReport{
+		...recorded
+		tunnel_open: true
+		engine:      '${engine_name(a.state.socket)} ${engine_version}'
+	}
+	containers := a.container_reports(client) or {
+		eprintln('drc: the containers are not known: ${err.msg()}')
+		return answered
+	}
+	return StatusReport{
+		...answered
+		session:  a.known_container(a.state.container, containers)
+		selected: a.known_container(a.selection.name, containers)
+	}
+}
+
+// unknown_container describes a container when the engine cannot be asked.
+fn (a &App) unknown_container(name string) ?ContainerReport {
+	if name == '' {
+		return none
+	}
+	return ContainerReport{
+		name:     name
+		session:  name == a.state.container
+		selected: name == a.selection.name
+	}
+}
+
+// known_container finds a container among those of the host. One that is not there
+// does not run and has no port, which is not the same as not being known.
+fn (a &App) known_container(name string, containers []ContainerReport) ?ContainerReport {
+	for container in containers {
+		if container.name == name {
+			return container
+		}
+	}
+	unknown := a.unknown_container(name)?
+	if !name.starts_with(name_prefix) {
+		// Written in the state by someone else than drc, which has not looked for it.
+		return unknown
+	}
+	return ContainerReport{
+		...unknown
+		running: false
+		ports:   []PortReport{}
+	}
+}
+
+// open_ports returns the ports that the tunnel really has open here. One is
+// recorded before it is opened, so an interrupted drc may have left one that
+// nothing listens on.
+fn (a &App) open_ports() []int {
+	return a.state.ports.filter(tunnel.is_open(it))
+}
+
+// as_json is the whole output: a single line, with nothing before or after it.
+fn as_json[T](report T) !string {
+	document := json2.encode(report)
+	if !utf8.validate_str(document) {
+		// The encoder copies these bytes, and no parser would take them.
+		return error('the result holds text that is not valid UTF-8, which JSON does not allow')
+	}
+	return document
+}

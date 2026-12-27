@@ -180,6 +180,8 @@ pub fn (c &Client) discard_container(id string) ! {
 // Creation is what a container was created with, which no longer changes.
 pub struct Creation {
 pub:
+	exists bool
+	// image is empty for a container that was not made from one.
 	image string
 	// ports are those bound to the loopback of the host. They are read here
 	// rather than in the list of containers, where some versions of Podman
@@ -187,8 +189,8 @@ pub:
 	ports []Port
 }
 
-// container_creation returns what a container was created with. The image is empty
-// when no container of that name exists.
+// container_creation returns what a container was created with. `exists` is false
+// when there is none of that name.
 pub fn (c &Client) container_creation(name string) !Creation {
 	response := c.do(path: '/containers/${escape(name)}/json') or {
 		if is_not_found(err) {
@@ -216,8 +218,9 @@ fn decode_creation(body string) !Creation {
 	}
 	ports.sort(a.host < b.host)
 	return Creation{
-		image: inspected.config.image
-		ports: ports
+		exists: true
+		image:  inspected.config.image
+		ports:  ports
 	}
 }
 

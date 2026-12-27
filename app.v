@@ -30,10 +30,12 @@ struct App {
 	// published_ports are the ports `up` was asked to publish, as typed.
 mut:
 	published_ports []string
-	host            string
-	selection       Selection
-	state           state.State
-	client          ?engine.Client
+	// json asks `ls` and `status` for an output that scripts can read.
+	json      bool
+	host      string
+	selection Selection
+	state     state.State
+	client    ?engine.Client
 }
 
 // new_app resolves the target host and loads its state. The engine is not

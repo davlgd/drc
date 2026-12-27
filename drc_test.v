@@ -87,16 +87,16 @@ fn test_an_empty_host_does_not_fall_back_to_another_one() {
 	}
 }
 
-// parsed returns what the action of `up` would receive for these arguments.
+// parsed returns what the action of a verb would receive for these arguments.
 fn parsed(arguments []string) App {
 	mut drc := drc_command()
 	for mut command in drc.commands {
-		if command.name == 'up' {
+		if command.flags.len > 0 {
 			command.execute = fn (cmd Command) ! {
 				mut app := App{}
 				app.read_flags(cmd)
 				os.setenv('DRC_TEST_UP', [cmd.flags.get_string('host')!, cmd.args.join(' '),
-					app.published_ports.join(' ')].join(','), true)
+					app.published_ports.join(' '), app.json.str()].join(','), true)
 			}
 		}
 	}
@@ -109,6 +109,7 @@ fn parsed(arguments []string) App {
 	return App{
 		host:            seen[0]
 		published_ports: seen[2].fields()
+		json:            seen[3] == 'true'
 		selection:       Selection{
 			name: seen[1]
 		}
@@ -134,6 +135,25 @@ fn test_what_belongs_to_the_container_is_not_spelled_out() {
 	}
 	assert spelled_out(['cp', '-p=80']) == ['cp', '-p=80']
 	assert spelled_out([]) == []
+}
+
+fn test_ls_and_status_can_print_json() {
+	for command in drc_command().commands {
+		assert command.flags.any(it.name == 'json') == (command.name in ['ls', 'status']), command.name
+	}
+	for verb in ['ls', 'status'] {
+		check_global_flags(['--host', 'myhost', verb, '--json'])!
+		check_global_flags([verb, '--json=true'])!
+		assert parsed(['--host', 'a', verb, '--json']).json
+		assert !parsed(['--host', 'a', verb]).json
+		// The `cli` of V 0.5.3 would print the text output.
+		for value in ['', '1', 'yes', 'TRUE'] {
+			mut message := ''
+			check_global_flags([verb, '--json=${value}']) or { message = err.msg() }
+			assert message.contains('--json takes no value'), value
+		}
+	}
+	check_global_flags(['x', 'ls', '--json=1'])!
 }
 
 fn test_a_mistyped_mapping_is_not_cut() {
