@@ -3,17 +3,23 @@ module engine
 import json2
 import net.urllib
 
+// loopback is the only address of the host on which ports are published.
+const loopback = '127.0.0.1'
+
 // Container is the subset of a container's description that drc reports.
 pub struct Container {
 pub:
 	name   string
 	image  string
 	status string
+	// is_running is what makes its ports answer.
+	is_running bool
 }
 
 pub struct ContainerSummary {
 	names  []string @[json: 'Names']
 	image  string   @[json: 'Image']
+	state  string   @[json: 'State']
 	status string   @[json: 'Status']
 }
 
@@ -68,28 +74,7 @@ pub fn (c &Client) ensure_image(reference string) ! {
 // interface, never to a public one: reaching it is the tunnel's job, not the
 // network's.
 pub fn (c &Client) create_container(name string, reference string, cmd []string, ports []int) ! {
-	mut exposed := map[string]EmptyObject{}
-	mut bindings := map[string][]PortBinding{}
-	for port in ports {
-		key := '${port}/tcp'
-		exposed[key] = EmptyObject{}
-		bindings[key] = [PortBinding{
-			host_ip:   '127.0.0.1'
-			host_port: '${port}'
-		}]
-	}
-
-	body := json2.encode(CreateRequest{
-		image:       reference
-		cmd:         cmd
-		hostname:    name
-		exposed:     exposed
-		host_config: HostConfig{
-			port_bindings: bindings
-		}
-	},
-		escape_unicode: true
-	)
+	body := json2.encode(create_request(name, reference, cmd, ports), escape_unicode: true)
 	c.do(
 		method:       'POST'
 		path:         '/containers/create?name=${escape(name)}'
@@ -97,6 +82,30 @@ pub fn (c &Client) create_container(name string, reference string, cmd []string,
 		body:         body.bytes()
 	) or {
 		return error('creating ${name}: ${err.msg()}')
+	}
+}
+
+// create_request describes the container to create.
+fn create_request(name string, reference string, cmd []string, ports []int) CreateRequest {
+	mut exposed := map[string]EmptyObject{}
+	mut bindings := map[string][]PortBinding{}
+	for port in ports {
+		key := '${port}/tcp'
+		exposed[key] = EmptyObject{}
+		bindings[key] = [PortBinding{
+			host_ip:   loopback
+			host_port: '${port}'
+		}]
+	}
+
+	return CreateRequest{
+		image:       reference
+		cmd:         cmd
+		hostname:    name
+		exposed:     exposed
+		host_config: HostConfig{
+			port_bindings: bindings
+		}
 	}
 }
 
@@ -115,20 +124,45 @@ pub fn (c &Client) remove_container(name string) ! {
 	}
 }
 
-// container_image returns the image a container was created from, or an empty
-// string when no container of that name exists.
-pub fn (c &Client) container_image(name string) !string {
+// Creation is what a container was created with, which no longer changes.
+pub struct Creation {
+pub:
+	image string
+	// ports are those bound to the loopback of the host. They are read here
+	// rather than in the list of containers, where some versions of Podman
+	// merge the ones that follow each other.
+	ports []int
+}
+
+// container_creation returns what a container was created with. The image is empty
+// when no container of that name exists.
+pub fn (c &Client) container_creation(name string) !Creation {
 	response := c.do(path: '/containers/${escape(name)}/json') or {
 		if is_not_found(err) {
-			return ''
+			return Creation{}
 		}
 		return err
 	}
-	return json2.decode[InspectBody](response.body.bytestr())!.config.image
+	return decode_creation(response.body.bytestr())
+}
+
+fn decode_creation(body string) !Creation {
+	inspected := json2.decode[InspectBody](body)!
+	mut ports := []int{}
+	for key, bindings in inspected.host_config.port_bindings {
+		if key.ends_with('/tcp') {
+			ports << bindings.filter(it.host_ip == loopback && it.host_port.int() > 0).map(it.host_port.int())
+		}
+	}
+	return Creation{
+		image: inspected.config.image
+		ports: ports
+	}
 }
 
 pub struct InspectBody {
-	config InspectConfig @[json: 'Config']
+	config      InspectConfig @[json: 'Config']
+	host_config HostConfig    @[json: 'HostConfig']
 }
 
 pub struct InspectConfig {
@@ -143,12 +177,16 @@ pub fn (c &Client) list_containers(prefix string) ![]Container {
 		return error('listing containers: ${err.msg()}')
 	}
 
-	summaries := json2.decode[[]ContainerSummary](response.body.bytestr())!
-	return summaries.map(Container{
-		name:   if it.names.len > 0 { it.names[0].trim_left('/') } else { '?' }
-		image:  it.image
-		status: it.status
-	}).filter(it.name.starts_with(prefix))
+	return decode_containers(response.body.bytestr())!.filter(it.name.starts_with(prefix))
+}
+
+fn decode_containers(body string) ![]Container {
+	return json2.decode[[]ContainerSummary](body)!.map(Container{
+		name:       if it.names.len > 0 { it.names[0].trim_left('/') } else { '?' }
+		image:      it.image
+		status:     it.status
+		is_running: it.state == 'running'
+	})
 }
 
 fn (c &Client) has_image(reference string) bool {

@@ -34,8 +34,7 @@ pub mut:
 	socket string
 	// container is the session container commands are sent to.
 	container string
-	// ports are published by the session container and forwarded here, so
-	// that reopening the tunnel restores them.
+	// ports are those that the tunnel held by pid forwards here.
 	ports []int
 mut:
 	path string @[json: '-']

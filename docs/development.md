@@ -17,7 +17,7 @@ Run `v -prod .` as well as `v test .` before pushing: the tests exercise the pur
 | --- | --- |
 | root | the command line: the command tree, dispatch, and the actions behind each verb |
 | `engine/` | the HTTP client for the Docker Engine API — containers, exec, archives. Engine-neutral: exercised against Podman 5.4.2 and Docker 29.7.2 |
-| `tunnel/` | the ssh child process, the forwarded socket, and the sweep that reclaims tunnels a lost state file left behind |
+| `tunnel/` | the ssh child process, the forwarded socket and ports, and the sweep that reclaims tunnels a lost state file left behind |
 | `state/` | what is remembered between invocations, in `~/.drc` |
 | `ustar/` | a tar writer, because V's `archive.tar` reads archives but does not write them |
 

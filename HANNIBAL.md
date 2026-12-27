@@ -16,7 +16,7 @@ A change that breaks one of these is at least `medium`, and `high` when it happe
 ### The engine stays out of reach
 
 - The forwarded socket is a file, mode 0600, in `~/.drc`, mode 0700. The engine API is never exposed on a TCP port, and failing to restrict the socket is fatal.
-- Published ports bind to `127.0.0.1` on the remote host, never to a public interface.
+- Published ports bind to `127.0.0.1` on the remote host, never to a public interface, and are only opened on the loopback here.
 - Sockets are looked for from the least privileged to the most, and `doctor` says when the one found grants root.
 
 ### Only what belongs to drc is touched

@@ -86,7 +86,7 @@ $ drc rm                          # done
 | `cp <src> <dst>` | copy a file or directory; `:` marks the container side |
 | `enter` | open an interactive shell |
 | `ls` | list the containers drc manages |
-| `status` | show the tunnel, the session container and its published ports, and the selected container |
+| `status` | show the tunnel, the session container, the selected one, and the ports each container publishes |
 | `rm [name]` | remove a container (by default the selected one, or else the session one) |
 | `down` | close the SSH tunnels to the host, keeping containers |
 | `doctor` | check the host and explain what to fix |
@@ -120,7 +120,6 @@ $ drc rm                                  # removes drc-gnu
 - The flag wins over the variable, which wins over the session. An empty `DRC_CONTAINER` counts as unset, whereas an empty `--container` is refused.
 - `--container` goes where `--host` goes: before the operands, and before the verb with `x` and `sh`.
 - With a selected container, `up` changes nothing the others rely on: neither the session, nor the remembered host unless there is none.
-- It does not take `--publish` either: changing the published ports reopens the tunnel, which would interrupt what the others are running.
 - `down` and `doctor` act on the whole host. They refuse `--container`, and a valid `DRC_CONTAINER` has no effect on them. An invalid one is refused, as with every other command.
 - `up` and `rm` still take a name as an operand. It wins over `DRC_CONTAINER`, and is refused if it contradicts `--container`.
 
@@ -139,9 +138,9 @@ $ curl http://localhost:8080/
 <h1>hello</h1>
 ```
 
-The flag is repeatable — `--publish 8080 --publish 5432` — and `-p` is its short form. `status` lists what is published.
+The flag is repeatable — `--publish 8080 --publish 5432` — and `-p` is its short form. The ports of every running container of drc on the host are forwarded, not only those of the session one, and `status` lists them. `rm` closes those of the container it removes.
 
-The port is bound to the host's **loopback interface only**, never to a public one: the container is not exposed on the remote network, and reaching it is the tunnel's job. The forwards are arguments to `ssh`, so changing the published set reopens the tunnel, which is why `--publish` belongs on `up` and not on a later command.
+The port is bound to the host's **loopback interface only**, never to a public one: the container is not exposed on the remote network, and reaching it is the tunnel's job. A container only gets its ports when it is created, so `up --publish` refuses one that already exists without them. It also stops before creating anything when the port is already in use on your machine.
 
 ## Advanced
 

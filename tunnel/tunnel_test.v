@@ -2,6 +2,7 @@ module tunnel
 
 import net.unix
 import os
+import time
 
 // probe_with runs the probe here instead of on a remote host. The rootful path
 // is replaced, since this machine may well run Docker.
@@ -76,4 +77,58 @@ fn test_the_probe_leaves_the_input_alone_and_the_host_out_of_the_options() {
 	options := command[1..command.index('--')]
 	assert '-n' in options
 	assert command[options.len + 2..] == ['-oProxyCommand=true', socket_probe]
+}
+
+fn test_the_tunnel_is_recognised_by_what_opens_it() {
+	// `down` finds a lost tunnel by its command line.
+	arguments := tunnel_arguments('myhost', '/tmp/myhost.sock:/run/docker.sock', '/tmp/myhost.ctl',
+		'/tmp/log')
+	options := arguments[..arguments.index('--')]
+	assert options[options.index('-S') + 1] == '/tmp/myhost.ctl'
+	assert '-M' in options
+	// Otherwise, ssh may leave for the background under another pid.
+	assert 'ControlPersist=no' in options
+	line := '/usr/bin/ssh ' + arguments.join(' ')
+	assert is_our_tunnel(line, 'myhost', '/tmp/myhost.sock')
+	assert !is_our_tunnel(line, 'other', '/tmp/myhost.sock')
+	assert !is_our_tunnel(line, 'myhost', '/tmp/other.sock')
+	assert !is_our_tunnel(request_command('/usr/bin/ssh', 'forward', 'myhost', '/tmp/myhost.ctl',
+		'127.0.0.1', 8080).join(' '), 'myhost', '/tmp/myhost.sock')
+}
+
+fn test_a_request_ignores_the_configuration_of_the_user() {
+	// `cancel` would otherwise close the forwards found in it.
+	command := request_command('/usr/bin/ssh', 'cancel', '-oProxyCommand=true', '/tmp/myhost.ctl',
+		'127.0.0.1', 8080)
+	options := command[1..command.index('--')]
+	assert options[options.index('-F') + 1] == '/dev/null'
+	assert options[options.index('-L') + 1] == '127.0.0.1:8080:127.0.0.1:8080'
+	assert command[options.len + 2..] == ['-oProxyCommand=true']
+}
+
+fn test_a_path_too_long_for_the_control_socket_is_refused() {
+	// ssh would open the tunnel without it, after a long wait.
+	for length in [max_socket_path - control_suffix + 1, max_socket_path] {
+		local_socket := '/' + 'a'.repeat(length - 6) + '.sock'
+		mut message := ''
+		open('myhost', local_socket, '/run/docker.sock') or { message = err.msg() }
+		assert message.contains('too long'), length.str()
+	}
+}
+
+fn test_a_tunnel_without_a_control_socket_says_what_to_do() {
+	mut message := ''
+	forward('myhost', '/nonexistent/myhost.sock', 8080) or { message = err.msg() }
+	assert message.contains('drc down'), message
+}
+
+fn test_closing_a_tunnel_of_this_very_drc_does_not_wait_for_nothing() {
+	mut child := os.new_process(os.find_abs_path_of_executable('sleep')!)
+	child.set_args(['30'])
+	child.use_stdio_ctl = true
+	child.run()
+	watch := time.new_stopwatch()
+	close(child.pid)
+	assert watch.elapsed() < exit_timeout / 2
+	assert !process_exists(child.pid)
 }

@@ -82,22 +82,31 @@ fn test_an_oversized_payload_is_refused_rather_than_fatal() {
 fn test_published_ports_bind_to_the_host_loopback_only() {
 	// Binding to 0.0.0.0 on the host would put the container on its network;
 	// reaching it is the tunnel's job.
-	request := CreateRequest{
-		image:       'alpine'
-		exposed:     {
-			'8080/tcp': EmptyObject{}
-		}
-		host_config: HostConfig{
-			port_bindings: {
-				'8080/tcp': [PortBinding{
-					host_ip:   '127.0.0.1'
-					host_port: '8080'
-				}]
-			}
-		}
-	}
+	request := create_request('drc-a', 'alpine', ['true'], [8080])
 	encoded := json2.encode(request, escape_unicode: true)
 	assert encoded.contains('"ExposedPorts":{"8080/tcp":{}}')
 	assert encoded.contains('"HostIp":"127.0.0.1"')
 	assert encoded.contains('"HostPort":"8080"')
+	assert !encoded.contains('0.0.0.0')
+}
+
+fn test_a_container_that_does_not_run_is_told_from_the_others() {
+	containers := decode_containers('[
+		{"Names":["/drc-a"],"Image":"alpine","State":"running","Status":"Up 2 days"},
+		{"Names":["/drc-b"],"Image":"alpine","State":"exited","Status":"Exited (0)"}]')!
+	assert containers.map(it.name) == ['drc-a', 'drc-b']
+	assert containers.map(it.is_running) == [true, false]
+}
+
+fn test_the_ports_a_container_was_created_with_are_read_back() {
+	creation := decode_creation('{"Config":{"Image":"alpine"},"HostConfig":{"PortBindings":{
+		"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":"8080"}],
+		"80/tcp":[{"HostIp":"0.0.0.0","HostPort":"80"}],
+		"53/udp":[{"HostIp":"127.0.0.1","HostPort":"53"}],
+		"90/tcp":[{"HostIp":"127.0.0.1","HostPort":""}]}}}')!
+	assert creation.image == 'alpine'
+	assert creation.ports == [8080]
+	for bindings in ['{}', 'null', '{"80/tcp":null}'] {
+		assert decode_creation('{"Config":{"Image":"alpine"},"HostConfig":{"PortBindings":${bindings}}}')!.ports == []
+	}
 }

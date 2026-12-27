@@ -1,0 +1,197 @@
+module main
+
+import engine
+import tunnel
+
+// The ports forwarded here are those that the running containers of drc publish
+// on the host. The engine knows them, so nothing else records them: whoever
+// creates or removes a container, the next drc that looks finds the right list.
+// The state only holds the ones that the current tunnel may be forwarding.
+
+// PortFailure is a port that could not be opened or closed on this machine.
+// `container` is empty for one that no container publishes any more.
+struct PortFailure {
+	container string
+	port      int
+	reason    string
+}
+
+// msg says what the failure means for the user.
+fn (f PortFailure) msg() string {
+	if f.container == '' {
+		return 'port ${f.port} is still open here: ${f.reason}'
+	}
+	return 'port ${f.port} of ${f.container} is not reachable here: ${f.reason}'
+}
+
+// check_ports returns the ports asked for, without the repeated ones.
+fn check_ports(ports []int) ![]int {
+	mut checked := []int{}
+	for port in ports {
+		if port < 1 || port > 65535 {
+			return error('--publish needs a port between 1 and 65535')
+		}
+		if port !in checked {
+			checked << port
+		}
+	}
+	return checked
+}
+
+// Published is a container that runs, and the ports it publishes.
+struct Published {
+	name  string
+	image string
+	ports []int
+}
+
+// published_containers lists the containers of drc that publish ports now.
+fn published_containers(client &engine.Client) ![]Published {
+	mut containers := []Published{}
+	for container in client.list_containers(name_prefix)!.filter(it.is_running) {
+		// One removed since then has no ports either.
+		ports := client.container_creation(container.name)!.ports
+		if ports.len > 0 {
+			containers << Published{container.name, container.image, ports}
+		}
+	}
+	return containers
+}
+
+fn all_ports(containers []Published) []int {
+	mut ports := []int{}
+	for container in containers {
+		ports << container.ports
+	}
+	return ports
+}
+
+// sync_ports makes the ports forwarded here match those the containers publish,
+// after a change to a container that has the ports `own`. It returns the ones it
+// could not change.
+//
+// It waits for the other drc, unless the container has no port and there is
+// nothing to close: the ports of the others are up to whoever changes them.
+fn (mut a App) sync_ports(client &engine.Client, own []int) ![]PortFailure {
+	a.reload()!
+	if own.len == 0 {
+		wanted := all_ports(published_containers(client)!)
+		if a.state.ports.all(it in wanted) {
+			return []
+		}
+	}
+	turn := a.state.acquire(a.host)!
+	defer {
+		turn.release()
+	}
+	return a.change_ports(client, own)
+}
+
+// change_ports is called with the lock held, so two drc cannot each undo what
+// the other is doing. The containers are listed once it is, for the same reason.
+//
+// A drc can be interrupted at any point. A port is therefore recorded before it
+// is opened and until it is closed, so that none stays open unnoticed, and the
+// ones that should be open are asked for again even when they are recorded.
+fn (mut a App) change_ports(client &engine.Client, own []int) ![]PortFailure {
+	a.reload()!
+	containers := published_containers(client)!
+	wanted := all_ports(containers)
+	mut failures := []PortFailure{}
+
+	mut closing := a.state.ports.filter(it !in wanted)
+	closing << own.filter(it !in wanted && it !in closing)
+	for port in closing {
+		a.close_port(port) or {
+			failures << PortFailure{
+				port:   port
+				reason: err.msg()
+			}
+		}
+	}
+	for container in containers {
+		for port in container.ports {
+			a.open_port(port) or { failures << PortFailure{container.name, port, err.msg()} }
+		}
+	}
+	return failures
+}
+
+fn (mut a App) open_port(port int) ! {
+	if port !in a.state.ports {
+		mut ports := a.state.ports.clone()
+		ports << port
+		a.record_ports(ports)!
+	}
+	tunnel.forward(a.host, a.state.local_socket(), port) or {
+		a.record_ports(a.state.ports.filter(it != port))!
+		return err
+	}
+}
+
+fn (mut a App) close_port(port int) ! {
+	tunnel.cancel(a.host, a.state.local_socket(), port)!
+	a.record_ports(a.state.ports.filter(it != port))!
+}
+
+// reserve_ports opens the ports of a container that `up` is about to start, so
+// that one that is taken stops it before anything is created. The next
+// sync_ports closes them again if the container never runs.
+fn (mut a App) reserve_ports(client &engine.Client, name string, ports []int) ! {
+	if ports.len == 0 {
+		return
+	}
+	for container in published_containers(client)! {
+		for port in container.ports {
+			if port in ports && container.name != name {
+				return error('port ${port} is already published by ${container.name}')
+			}
+		}
+	}
+
+	turn := a.state.acquire(a.host)!
+	defer {
+		turn.release()
+	}
+	a.reload()!
+	for port in ports {
+		a.open_port(port)!
+	}
+}
+
+// record_ports is called with the lock held. `down` does not take it, so the
+// ports are only recorded for a tunnel that is still there.
+fn (mut a App) record_ports(ports []int) ! {
+	pid := a.state.pid
+	a.reload()!
+	if a.state.pid == pid && a.state.ports != ports {
+		a.state.ports = ports
+		a.state.save()!
+	}
+}
+
+// published_lines tells, for `status`, which ports answer on this machine.
+fn published_lines(containers []Published, forwarded []int) []string {
+	mut lines := []string{}
+	for container in containers {
+		reachable := container.ports.filter(it in forwarded)
+		missing := container.ports.filter(it !in forwarded)
+		if reachable.len > 0 {
+			lines << '${join_ports(reachable)} by ${container.name}, reachable on localhost here'
+		}
+		if missing.len > 0 {
+			name := container.name.trim_string_left(name_prefix)
+			lines << '${join_ports(missing)} by ${container.name}, not reachable here: `drc ${container_flag} ${name} up ${container.image}` tries again and says why'
+		}
+	}
+	published := all_ports(containers)
+	unused := forwarded.filter(it !in published)
+	if unused.len > 0 {
+		lines << '${join_ports(unused)} by no container that runs, but open here: an `up` is still at work, or the next one will close it'
+	}
+	return lines
+}
+
+fn join_ports(ports []int) string {
+	return ports.map(it.str()).join(', ')
+}

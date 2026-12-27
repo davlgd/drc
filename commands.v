@@ -22,47 +22,74 @@ fn up_action(mut app App, args []string) !int {
 		name = container_name(image)!
 	}
 
-	// The forwards are arguments to ssh, so a change in the published set means a
-	// new tunnel. Recorded before connecting, so the one opened below already
-	// carries them.
-	ports := app.published_ports
-	previous_ports := app.state.ports.clone()
-	changes_ports := app.selection.changes_ports(ports, previous_ports)!
-	if changes_ports {
-		app.reopen_with_ports(ports)!
-	}
+	ports := check_ports(app.published_ports)!
 
-	mut client := app.connect() or {
-		if changes_ports {
-			// Why the connection failed matters more than a failure here.
-			app.restore_ports(ports, previous_ports) or {}
-		}
-		return err
-	}
+	mut client := app.connect()!
 	// Recorded as soon as the host has proved reachable, not at the end: a
 	// failure below would otherwise leave `status` and `doctor` unable to say
 	// which host was being worked on.
 	app.remember_host()!
 
-	// A container that already exists is reused, but only if it came from the
-	// image being asked for. Otherwise `drc up debian build` would report a
-	// Debian and hand back the Alpine created earlier under the same name.
-	existing := client.container_image(name)!
-	if existing == '' {
-		client.ensure_image(image)!
-		client.create_container(name, image, keep_alive[..], ports)!
-	} else if existing != image && existing != '${image}:latest' {
-		return error('${name} already exists, from ${existing}: remove it with `drc rm ${name}` or pick another name')
+	own := app.start(mut client, name, image, ports) or {
+		// Nothing uses the ports reserved for it. Why it failed matters more
+		// than a failure here.
+		app.sync_ports(client, []) or {}
+		return err
 	}
-	client.start_container(name)!
+	previous := app.move_session(name)!
 
-	previous := app.move_session(name, ports)!
+	app.announce_ports(client, name, own)
+	// The ports asked for are part of what `up` promises.
+	unreachable := ports.filter(it !in app.state.ports)
+	if unreachable.len > 0 {
+		return error('${name} was started, but not everything it publishes is reachable here: ${join_ports(unreachable)}')
+	}
 
 	println('${name} (${image}) ready on ${app.host}')
 	for note in up_notes(app.selection, name, previous, app.host, resolve_host('')) {
 		eprintln('drc: ${note}')
 	}
 	return 0
+}
+
+// start runs a container, creating it if needed, and returns the ports it
+// publishes.
+//
+// One that already exists is reused, but only if it came from the image being
+// asked for. Otherwise `drc up debian build` would report a Debian and hand back
+// the Alpine created earlier under the same name. The same goes for its ports.
+fn (mut a App) start(mut client engine.Client, name string, image string, ports []int) ![]int {
+	existing := client.container_creation(name)!
+	if existing.image == '' {
+		a.reserve_ports(client, name, ports)!
+		client.ensure_image(image)!
+		client.create_container(name, image, keep_alive[..], ports)!
+		client.start_container(name)!
+		return ports
+	}
+	if existing.image != image && existing.image != '${image}:latest' {
+		return error('${name} already exists, from ${existing.image}: remove it with `drc rm ${name}` or pick another name')
+	}
+	missing := ports.filter(it !in existing.ports)
+	if missing.len > 0 {
+		return error('${name} already exists and does not publish ${join_ports(missing)}, which only a new container can: remove it with `drc rm ${name}` or pick another name')
+	}
+	a.reserve_ports(client, name, ports)!
+	client.start_container(name)!
+	return existing.ports
+}
+
+// announce_ports updates the ports after a change to a container that has the
+// ports `own`, and says on stderr which of them do not answer here. Those of the
+// other containers are left to `status`.
+fn (mut a App) announce_ports(client &engine.Client, name string, own []int) {
+	failures := a.sync_ports(client, own) or {
+		eprintln('drc: the published ports are not up to date here: ${err.msg()}')
+		return
+	}
+	for failure in failures.filter(it.container in ['', name]) {
+		eprintln('drc: ${failure.msg()}')
+	}
 }
 
 // up_notes says where the next commands go when that may surprise: this client,
@@ -160,6 +187,8 @@ fn enter_action(mut app App, _args []string) !int {
 	// would otherwise report the engine's error instead of drc's.
 	mut client := app.connect()!
 	client.start_container(container)!
+	// One that was stopped had its ports closed.
+	app.announce_ports(client, container, client.container_creation(container)!.ports)
 
 	// Which shell to run is decided here, over the API, rather than with a
 	// `sh -c 'exec bash || exec sh'` on the far side. ssh flattens its
@@ -217,13 +246,9 @@ fn status_action(mut app App, _args []string) !int {
 	if app.selection.name != '' {
 		println('selected   ${app.selection.name} (${app.selection.origin})')
 	}
-	if app.state.ports.len > 0 {
-		published := app.state.ports.map(it.str()).join(', ')
-		println('published  ${published} — reachable on localhost here')
-	}
 
-	// Everything above is read from disk and always available. Only the two
-	// lines below depend on a tunnel, and this command never opens one.
+	// Everything above is read from disk and always available. The lines below
+	// depend on a tunnel, and this command never opens one.
 	if !tunnel.alive(app.state.local_socket(), app.state.pid) {
 		println('tunnel     closed')
 		println('engine     not reached — run `drc up <distro>` or `drc doctor`')
@@ -238,6 +263,9 @@ fn status_action(mut app App, _args []string) !int {
 		return 0
 	}
 	println('engine     ${engine_name(app.state.socket)} ${engine_version}')
+	for line in published_lines(published_containers(client)!, app.state.ports) {
+		println('published  ${line}')
+	}
 	return 0
 }
 
@@ -251,12 +279,14 @@ fn remove_action(mut app App, args []string) !int {
 	}
 
 	mut client := app.connect()!
+	ports := client.container_creation(name)!.ports
 	client.remove_container(name)!
 
 	app.forget_container(name) or {
 		return error('${name} was removed, but is still recorded as the session: ${err.msg()}')
 	}
 	println('${name} removed')
+	app.announce_ports(client, name, ports)
 	return 0
 }
 
