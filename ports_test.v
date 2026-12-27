@@ -213,6 +213,14 @@ fn answer(root string, request string) (int, string) {
 		os.rm(closed.local_socket()) or {}
 		return 0, ''
 	}
+	// Another drc opens another tunnel during this one.
+	if path == os.read_file(os.join_path(root, 'replaced-at')) or { '' } {
+		mut other := state.load('myhost') or { return 500, '{}' }
+		other.pid = os.getppid()
+		other.socket = '/run/podman/podman.sock'
+		other.container = 'drc-b'
+		other.save() or { return 500, '{}' }
+	}
 	// Another drc closes the ports during this one.
 	if path == os.read_file(os.join_path(root, 'closes-ports-at')) or { '' } {
 		mut other := state.load('myhost') or { return 500, '{}' }
@@ -840,19 +848,29 @@ fn test_the_json_list_fails_when_the_connection_is_lost() {
 	})!
 }
 
-fn test_a_tunnel_that_was_replaced_is_open() {
-	with_host([], fn (_ Host, mut app App) ! {
-		assert app.has_tunnel()
-		// The one that this drc knew has ended.
-		mut ended := os.new_process('/bin/sh')
-		ended.set_args(['-c', 'exit 0'])
-		ended.run()
-		app.state.pid = ended.pid
-		ended.wait()
-		ended.close()
-		assert app.has_tunnel()
+fn test_the_json_status_is_about_a_single_tunnel() {
+	with_host([], fn (host Host, mut app App) ! {
+		app.json = true
+		// Another drc opened it since this one started.
+		app.state.pid = 0
+		app.state.socket = ''
+		start := '{"host":"myhost","tunnel_open":true,'
+		assert printed_by(status_action, mut app)!.out.starts_with(start +
+			'"engine":"Docker 1.2.3","engine_socket":"/run/docker.sock"')
+
+		// Another drc replaces it by one to another engine, where its session is.
+		host.runs('drc-b')!
+		os.write_file(os.join_path(host.root, 'replaced-at'), '/version')!
+		assert printed_by(status_action, mut app)!.out.starts_with(start +
+			'"engine":"Podman 1.2.3","engine_socket":"/run/podman/podman.sock","session":{"name":"drc-b","image":"docker.io/library/alpine"')
+		os.rm(os.join_path(host.root, 'replaced-at'))!
+
+		// `down` closes it.
+		app.state.container = 'drc-b'
+		app.state.pid = os.getpid()
 		app.state.save()!
-		assert !app.has_tunnel()
+		os.write_file(os.join_path(host.root, 'down'), '')!
+		assert printed_by(status_action, mut app)!.out.starts_with('{"host":"myhost","tunnel_open":false,"engine":null,')
 	})!
 }
 
@@ -860,6 +878,7 @@ fn test_the_json_status_only_looks_at_what_it_describes() {
 	with_host([], fn (host Host, mut app App) ! {
 		app.json = true
 		app.state.container = 'drc-a'
+		app.state.save()!
 		host.runs('drc-a')!
 		host.runs('drc-b')!
 		os.write_file(os.join_path(host.root, 'damaged'), 'drc-b')!
@@ -872,6 +891,7 @@ fn test_the_json_status_only_looks_at_what_it_describes() {
 
 		// Nothing to look for.
 		app.state.container = ''
+		app.state.save()!
 		app.selection = Selection{}
 		host.runs('drc-wedges')!
 		printed = printed_by(status_action, mut app)!
@@ -904,6 +924,7 @@ fn test_the_json_status_tells_what_is_not_known_from_what_is_not_there() {
 		app.json = true
 		app.state.container = 'drc-a'
 		app.state.socket = '/run/docker.sock'
+		app.state.save()!
 		host.runs('drc-a')!
 		start := '{"host":"myhost","tunnel_open":true,"engine":"Docker 1.2.3","engine_socket":"/run/docker.sock","session":{"name":"drc-a",'
 		end := '"session":true,"selected":false,"ports":[]},"selected":null}'
@@ -942,6 +963,7 @@ fn test_json_does_not_invent_containers_that_the_engine_does_not_list() {
 		app.json = true
 		app.state.container = 'drc-a'
 		app.state.socket = '/run/docker.sock'
+		app.state.save()!
 		host.runs('drc-a')!
 		host.runs('drc-wedges')!
 		message := failure_of(fn [mut app] () ! {
@@ -958,6 +980,7 @@ fn test_json_does_not_invent_containers_that_the_engine_does_not_list() {
 fn test_the_json_status_describes_the_selected_container() {
 	with_host([], fn (host Host, mut app App) ! {
 		app.state.socket = '/run/user/1000/podman/podman.sock'
+		app.state.save()!
 		host.runs('drc-b')!
 		app.selection = Selection{'drc-b', container_variable}
 		mut report := app.status_report()
@@ -969,6 +992,7 @@ fn test_the_json_status_describes_the_selected_container() {
 
 		// It may be the session too, or not be there.
 		app.state.container = 'drc-b'
+		app.state.save()!
 		report = app.status_report()
 		selected = report.selected or { ContainerReport{} }
 		assert selected.selected && selected.session
@@ -980,6 +1004,7 @@ fn test_the_json_status_describes_the_selected_container() {
 		// A session name that drc did not write is not looked for.
 		app.state.container = 'web'
 		app.state.socket = ''
+		app.state.save()!
 		report = app.status_report()
 		assert report.engine_socket == none
 		session := report.session or { ContainerReport{} }

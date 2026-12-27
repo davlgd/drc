@@ -92,29 +92,43 @@ fn (a &App) container_reports(client &engine.Client, containers []engine.Contain
 // status_report tells what is known without opening a tunnel, as `status` does. What
 // the engine does not say is no reason to hide the rest.
 fn (a &App) status_report() StatusReport {
+	first := a.with_current_record()
+	report := first.report_on_tunnel()
+	current := a.with_current_record()
+	if current.state.pid == first.state.pid {
+		return report
+	}
+	// `down` closed the tunnel meanwhile, or another drc opened a new one, maybe to
+	// another engine. The document is about a single one.
+	return current.report_on_tunnel()
+}
+
+// with_current_record reads the record again, which another drc may have changed since
+// this one started. The first one only serves when the file cannot be read: one that is
+// missing or damaged loads as empty, which stands for a closed tunnel.
+fn (a &App) with_current_record() App {
+	return App{
+		...a
+		state: state.load(a.host) or { a.state }
+	}
+}
+
+fn (a &App) report_on_tunnel() StatusReport {
 	recorded := StatusReport{
 		host:          a.host
 		engine_socket: if a.state.socket == '' { ?string(none) } else { a.state.socket }
 		session:       a.unknown_container(a.state.container)
 		selected:      a.unknown_container(a.selection.name)
 	}
-	if !a.has_tunnel() {
+	if !tunnel.alive(a.state.local_socket(), a.state.pid) {
 		return recorded
 	}
 	answered := a.ask_engine(recorded)
 	return StatusReport{
 		...answered
-		// `down` may have closed it meanwhile, to end the wait for an engine that is
-		// stuck.
-		tunnel_open: a.has_tunnel()
+		// It may have closed meanwhile.
+		tunnel_open: tunnel.alive(a.state.local_socket(), a.state.pid)
 	}
-}
-
-// has_tunnel reads the record again: another drc may have replaced the tunnel since
-// this one read it. Without the record, the first one will do.
-fn (a &App) has_tunnel() bool {
-	current := state.load(a.host) or { a.state }
-	return tunnel.alive(current.local_socket(), current.pid)
 }
 
 // ask_engine adds what the engine says to what is recorded.
@@ -188,10 +202,7 @@ fn (a &App) known_container(name string, containers []ContainerReport) ?Containe
 // read it. `up` opens the ports first, so those of a container that was seen running
 // before this call are there.
 fn (a &App) open_ports() []int {
-	// Without it, the first record will do: each port is still checked below, and only
-	// one opened since then would be missed.
-	current := state.load(a.host) or { a.state }
-	return current.ports.filter(tunnel.is_open(it))
+	return a.with_current_record().state.ports.filter(tunnel.is_open(it))
 }
 
 // as_json is the whole output: a single line, with nothing before or after it.

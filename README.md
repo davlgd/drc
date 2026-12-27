@@ -86,7 +86,7 @@ $ drc rm                          # done
 | `cp <src> <dst>` | copy a file or directory; `:` marks the container side |
 | `enter` | open an interactive shell |
 | `ls` | list the containers drc manages; `--json` for scripts |
-| `status` | show the tunnel, the session container, the selected one, and the ports each container publishes; `--json` for scripts |
+| `status` | show the tunnel, the session container, the selected one, and the ports each container publishes; `--json` for scripts, with only the session and selected containers |
 | `rm [name]` | remove a container (by default the selected one, or else the session one) |
 | `down` | close the SSH tunnels to the host, keeping containers |
 | `doctor` | check the host and explain what to fix |
