@@ -177,7 +177,7 @@ fn (mut a App) restore_ports(failed []int, previous []int) ! {
 // drc is stuck, and has nothing to say about one opened since.
 fn (mut a App) forget_tunnel(pid int) ! {
 	a.reload()!
-	if a.state.pid == pid {
+	if pid != 0 && a.state.pid == pid {
 		a.state.pid = 0
 		a.state.save()!
 	}

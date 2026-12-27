@@ -448,7 +448,9 @@ fn test_a_change_keeps_what_another_drc_recorded_meanwhile() {
 				app.reopen_with_ports([8080])!
 			}
 			'down':      fn (mut app App) ! {
-				app.forget_tunnel(0)!
+				app.state.pid = 42
+				record('myhost', 42, [])!
+				app.forget_tunnel(42)!
 			}
 			'container': fn (mut app App) ! {
 				app.forget_container('drc-mine')!
@@ -464,6 +466,14 @@ fn test_a_change_keeps_what_another_drc_recorded_meanwhile() {
 			change(mut slow)!
 			assert state.load('myhost')!.container == 'drc-other', name
 		}
+	})!
+}
+
+fn test_down_writes_nothing_without_a_tunnel() {
+	with_home('idle', fn () ! {
+		mut app := new_app('myhost')!
+		app.forget_tunnel(0)!
+		assert !os.exists(os.join_path(state.directory()!, 'myhost.json'))
 	})!
 }
 
