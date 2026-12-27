@@ -25,7 +25,8 @@ fn (f PortFailure) concerns(container string) bool {
 // msg says what the failure means for the user.
 fn (f PortFailure) msg() string {
 	if f.container == '' {
-		return 'port ${f.port} is still open here: ${f.reason}'
+		// It says itself whether the port is still open.
+		return f.reason
 	}
 	return 'port ${f.port} of ${f.container} is not reachable here: ${f.reason}'
 }
@@ -148,7 +149,7 @@ fn (a &App) unchanged_ports(containers []Published, reason string) []PortFailure
 	for port in a.state.ports.filter(it !in wanted) {
 		failures << PortFailure{
 			port:   port
-			reason: reason
+			reason: still_open(port, reason)
 		}
 	}
 	for container in containers {
@@ -182,8 +183,16 @@ fn (mut a App) open_port(port int) ! {
 }
 
 fn (mut a App) close_port(port int) ! {
-	tunnel.cancel(a.host, a.state.local_socket(), port)!
-	a.record_ports(a.state.ports.filter(it != port))!
+	tunnel.cancel(a.host, a.state.local_socket(), port) or {
+		return error(still_open(port, err.msg()))
+	}
+	a.record_ports(a.state.ports.filter(it != port)) or {
+		return error('port ${port} is closed here, but still recorded: ${err.msg()}')
+	}
+}
+
+fn still_open(port int, reason string) string {
+	return 'port ${port} is still open here: ${reason}'
 }
 
 // reserve_ports opens the ports of a container that `up` is about to start, so

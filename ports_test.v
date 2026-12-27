@@ -20,10 +20,14 @@ if [ "$1" = -N ]; then
 	while [ $# -gt 1 ]; do
 		case "$1" in
 		-S) control=$2 ;;
-		-L) ln -s "$root/engine.sock" "${2%%:*}" ;;
+		-L) ln -s "$root/engine.sock" "${2%%:*}" || exit 1 ;;
 		esac
 		shift
 	done
+	# The real one goes on without a control socket when another left its own, and
+	# takes a moment to create it.
+	[ -e "$control" ] && exit 1
+	sleep 0.3
 	# Under the command line by which drc recognises its tunnels, before the
 	# control socket says that it is ready.
 	exec perl -e "\$0 = shift; open(F, q(>), shift); close(F); sleep 30" "$line" "$control"
@@ -670,8 +674,12 @@ fn test_a_port_that_cannot_be_opened_does_not_stop_the_other_commands() {
 		host.runs('drc-c', port)!
 		app.state.ports_pending = true
 		app.state.save()!
-		app.connect()!
+		said := said_by(fn [mut app] () ! {
+			app.connect()!
+		})!
 		listener.close()!
+		assert said.contains('port ${port} of drc-a is not reachable here'), said
+		assert said.contains('port ${port} of drc-c is not reachable here'), said
 		assert host.open() == both(web)
 		assert !state.load('myhost')!.ports_pending
 	})!
@@ -680,9 +688,36 @@ fn test_a_port_that_cannot_be_opened_does_not_stop_the_other_commands() {
 		os.write_file(os.join_path(host.root, 'containers', 'drc-wedges'), 'running ')!
 		app.state.ports_pending = true
 		app.state.save()!
-		app.connect()!
+		said := said_by(fn [mut app] () ! {
+			app.connect()!
+		})!
+		assert said.contains('the published ports are not reachable here'), said
 		// To be tried again.
 		assert state.load('myhost')!.ports_pending
+	})!
+}
+
+fn test_a_command_says_what_its_own_container_misses() {
+	with_host([], fn (host Host, mut app App) ! {
+		port, mut listener := taken(.ip, '127.0.0.1')!
+		host.runs('drc-a', port)!
+		host.runs('drc-b', web)!
+		own := said_by(fn [mut app, port] () ! {
+			assert app.announce_ports(client_of(app), 'drc-a', [port]) == [port]
+		})!
+		other := said_by(fn [mut app] () ! {
+			assert app.announce_ports(client_of(app), 'drc-b', [web]) == []
+		})!
+		listener.close()!
+		assert own.contains('port ${port} of drc-a is not reachable here'), own
+		assert other == '', other
+
+		// The list of the containers fails.
+		os.write_file(os.join_path(host.root, 'containers', 'drc-wedges'), 'running ')!
+		unknown := said_by(fn [mut app] () ! {
+			assert app.announce_ports(client_of(app), 'drc-b', [web]) == [web]
+		})!
+		assert unknown.contains('the published ports are not up to date here'), unknown
 	})!
 }
 
@@ -803,11 +838,16 @@ fn test_rm_closes_the_ports_even_if_the_session_stays_recorded() {
 		path := os.join_path(state.directory()!, 'myhost.json')
 		// Nothing can be written any more.
 		os.mkdir('${path}.${os.getpid()}.tmp')!
+		mut capture := os.stdio_capture()!
 		message := failure_of(fn [mut app] () ! {
 			remove_action(mut app, ['a'])!
 		})
+		_, errors := capture.finish()
+		said := errors.join('\n')
 		assert message.contains('was removed, but'), message
 		assert host.open() == []
+		assert said.contains('port ${web} is closed here, but still recorded'), said
+		assert !said.contains('still open here'), said
 	})!
 }
 
@@ -849,6 +889,18 @@ fn test_one_address_is_enough_when_nothing_has_the_other() {
 			app.open_port(port)!
 		})
 		assert message.contains('could not open port'), message
+	})!
+}
+
+fn test_an_up_that_did_not_ask_for_a_port_succeeds_without_it() {
+	with_host([], fn (host Host, mut app App) ! {
+		port, mut listener := taken(.ip, '127.0.0.1')!
+		host.runs('drc-a', port)!
+		// The container publishes it, but this command does not mention it.
+		code := up_action(mut app, ['alpine', 'a'])!
+		listener.close()!
+		assert code == 0
+		assert host.open() == []
 	})!
 }
 
@@ -942,6 +994,7 @@ fn test_two_drc_do_not_change_the_ports_at_once() {
 			mut late := new_app('myhost')!
 			late.sync_ports(client_of(late), [web])!
 		}()
+		host.opened(web, spare)!
 		time.sleep(100 * time.millisecond)
 		assert host.was_asked_nothing()
 		// What changes meanwhile counts, on both sides.
@@ -953,6 +1006,58 @@ fn test_two_drc_do_not_change_the_ports_at_once() {
 		waiter.wait()!
 		assert host.open() == both(database)
 		assert state.load('myhost')!.ports == [database]
+	})!
+}
+
+fn test_up_reserves_its_ports_after_the_other_drc() {
+	with_host([], fn (host Host, mut app App) ! {
+		turn := app.state.acquire('myhost')!
+		waiter := spawn fn () ! {
+			mut late := new_app('myhost')!
+			late.reserve_ports(client_of(late), 'drc-a', [web])!
+		}()
+		time.sleep(100 * time.millisecond)
+		assert host.was_asked_nothing()
+		app.state.ports = [spare]
+		app.state.save()!
+		turn.release()
+		waiter.wait()!
+		// Forgotten, the port of the other one could not be closed any more.
+		assert state.load('myhost')!.ports == [spare, web]
+	})!
+}
+
+fn test_the_ports_of_a_new_tunnel_are_opened_after_the_other_drc() {
+	with_host([], fn (host Host, mut app App) ! {
+		host.runs('drc-a', web)!
+		app.state.ports_pending = true
+		app.state.save()!
+		turn := app.state.acquire('myhost')!
+		waiter := spawn fn () ! {
+			mut late := new_app('myhost')!
+			late.connect()!
+		}()
+		time.sleep(100 * time.millisecond)
+		assert host.was_asked_nothing()
+		turn.release()
+		waiter.wait()!
+		assert host.open() == both(web)
+	})!
+}
+
+fn test_status_goes_on_when_the_ports_cannot_be_read() {
+	with_host([], fn (host Host, mut app App) ! {
+		host.runs('drc-a', web)!
+		os.write_file(os.join_path(host.root, 'damaged'), '')!
+		mut capture := os.stdio_capture()!
+		code := status_action(mut app, []) or {
+			capture.finish()
+			return err
+		}
+		lines, _ := capture.finish()
+		printed := lines.join('\n')
+		assert code == 0
+		assert printed.contains('published  unknown — reading the ports of drc-a'), printed
 	})!
 }
 

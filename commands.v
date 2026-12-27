@@ -284,7 +284,8 @@ fn status_action(mut app App, _args []string) !int {
 		return 0
 	}
 	println('engine     ${engine_name(app.state.socket)} ${engine_version}')
-	for line in app.port_report(client)! {
+	// Its ports are no reason to hide the rest, as for the engine above.
+	for line in app.port_report(client) or { ['unknown — ${err.msg()}'] } {
 		println('published  ${line}')
 	}
 	return 0

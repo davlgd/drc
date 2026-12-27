@@ -173,6 +173,19 @@ fn test_closing_a_tunnel_of_another_drc_that_still_runs_does_not_wait_for_nothin
 	assert !process_exists(child) || is_zombie(child)
 }
 
+fn test_a_recorded_pid_that_another_program_has_is_left_alone() {
+	mut child := os.new_process(os.find_abs_path_of_executable('sleep')!)
+	child.set_args(['30'])
+	child.use_stdio_ctl = true
+	child.run()
+	// What a state file names after a reboot.
+	assert close_all('myhost', '/tmp/myhost.sock', child.pid) == 0
+	assert process_exists(child.pid) && !is_zombie(child.pid)
+	child.signal_kill()
+	child.wait()
+	child.close()
+}
+
 // shell_with runs a shell that handles SIGTERM as told, and never ends by itself.
 fn shell_with(handler string) !&os.Process {
 	ready := os.join_path(os.temp_dir(), 'drc${os.getpid()}-ready')
