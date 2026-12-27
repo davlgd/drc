@@ -77,7 +77,7 @@ fn (mut a App) start(mut client engine.Client, name string, image string, ports 
 		return ports
 	}
 	// Another client may have used a short name, which Docker keeps.
-	if qualify_image(existing.image) !in [image, '${image}:latest'] {
+	if with_registry(existing.image) !in [image, '${image}:latest'] {
 		return error('${name} already exists, from ${existing.image}: remove it with `drc rm ${name}` or pick another name')
 	}
 	missing := ports.filter(it !in existing.ports)

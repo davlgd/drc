@@ -247,7 +247,7 @@ fn published_lines(host string, containers []Published, forwarded []int) []strin
 			lines << '${join_ports(reachable)} by ${container.name}, reachable on localhost here'
 		}
 		if missing.len > 0 {
-			lines << '${join_ports(missing)} by ${container.name}, not reachable here: `drc --host ${host} ${container_flag} ${container.name} up ${container.image}` tries again and says why'
+			lines << '${join_ports(missing)} by ${container.name}, not reachable here: `drc --host ${host} ${container_flag} ${container.name} up ${with_registry(container.image)}` tries again and says why'
 		}
 	}
 	published := all_ports(containers)

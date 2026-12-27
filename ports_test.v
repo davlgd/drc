@@ -688,6 +688,17 @@ fn test_a_container_made_with_a_short_image_name_is_the_same() {
 			})
 			assert message.contains('already exists, from ${image}'), message
 		}
+
+		// To the engine, this is no alias of Arch Linux.
+		os.write_file(os.join_path(host.root, 'image'), 'arch')!
+		message := failure_of(fn [mut app] () ! {
+			up_action(mut app, ['arch', 'a'])!
+		})
+		assert message.contains('already exists, from arch'), message
+		up_action(mut app, ['docker.io/library/arch', 'a'])!
+		// So `status` spells it out.
+		host.runs('drc-a', web)!
+		assert published_lines('myhost', published_containers(client_of(app))!, [])[0].contains(' up docker.io/library/arch`')
 	})!
 }
 
@@ -909,7 +920,7 @@ fn test_status_tells_the_ports_that_answer_from_the_others() {
 	lines := published_lines('myhost', containers, [8080, 8081, 9090])
 	assert lines.len == 3
 	assert lines[0] == '8080, 8081 by drc-a, reachable on localhost here'
-	assert lines[1].starts_with('5432 by drc-c, not reachable here: `drc --host myhost --container drc-c up alpine`')
+	assert lines[1].starts_with('5432 by drc-c, not reachable here: `drc --host myhost --container drc-c up docker.io/library/alpine`')
 	assert lines[2].starts_with('9090 by no container')
 	assert published_lines('myhost', containers[..1], [8080, 8081]).len == 1
 }

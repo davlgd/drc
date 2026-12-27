@@ -365,8 +365,12 @@ fn is_safe_name(name string) bool {
 // reference. Podman refuses ambiguous short names when no terminal is
 // available to answer its prompt, so the registry is always spelled out.
 fn qualify_image(name string) string {
-	image := image_aliases[name] or { name }
+	return with_registry(image_aliases[name] or { name })
+}
 
+// with_registry does the same for a name that the engine gave. The aliases are those
+// of drc: to the engine, `arch` is an image of that name.
+fn with_registry(image string) string {
 	slash := image.index('/') or { return 'docker.io/library/${image}' }
 	registry := image[..slash]
 	if registry.contains('.') || registry.contains(':') || registry == 'localhost' {

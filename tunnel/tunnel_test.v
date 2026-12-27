@@ -147,3 +147,19 @@ fn test_closing_a_tunnel_of_this_very_drc_does_not_wait_for_nothing() {
 	assert watch.elapsed() < exit_timeout / 2
 	assert !process_exists(child.pid)
 }
+
+fn test_a_tunnel_that_does_not_stop_when_asked_is_killed() {
+	ready := os.join_path(os.temp_dir(), 'drc${os.getpid()}-ready')
+	mut child := os.new_process(os.find_abs_path_of_executable('sh')!)
+	// What is ignored stays so in the program that replaces the shell.
+	child.set_args(['-c', 'trap "" TERM; : > "$1"; exec sleep 30', 'sh', ready])
+	child.use_stdio_ctl = true
+	child.run()
+	watch := time.new_stopwatch()
+	for !os.exists(ready) && watch.elapsed() < 10 * time.second {
+		time.sleep(5 * time.millisecond)
+	}
+	os.rm(ready)!
+	close(child.pid)
+	assert !process_exists(child.pid)
+}
