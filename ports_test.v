@@ -169,7 +169,10 @@ fn serve(mut listener unix.StreamListener, root string) {
 		request := whole_request(mut conn)
 		if request != '' {
 			status, body := answer(root, request)
-			conn.write_string('HTTP/1.1 ${status} Whatever\r\nContent-Length: ${body.len}\r\nConnection: close\r\n\r\n${body}') or {}
+			// 0 stands for a connection that is lost.
+			if status != 0 {
+				conn.write_string('HTTP/1.1 ${status} Whatever\r\nContent-Length: ${body.len}\r\nConnection: close\r\n\r\n${body}') or {}
+			}
 		}
 		conn.close() or {}
 	}
@@ -208,7 +211,13 @@ fn answer(root string, request string) (int, string) {
 	if path == os.read_file(os.join_path(root, 'closes-at')) or { '' } {
 		closed := state.load('myhost') or { return 500, '{}' }
 		os.rm(closed.local_socket()) or {}
-		return 500, '{"message":"no answer"}'
+		return 0, ''
+	}
+	// Another drc closes the ports during this one.
+	if path == os.read_file(os.join_path(root, 'closes-ports-at')) or { '' } {
+		mut other := state.load('myhost') or { return 500, '{}' }
+		other.ports = []
+		other.save() or { return 500, '{}' }
 	}
 	if path.starts_with('/containers/json') {
 		if os.exists(os.join_path(directory, 'drc-wedges')) {
@@ -739,7 +748,7 @@ fn test_the_json_list_tells_what_leads_to_each_container() {
 		// Recorded, but nothing listens on it.
 		host.publishes('drc-c', 'running', '${web}:81', '${port}:82')!
 		client := client_of(app)
-		mut reports := app.container_reports(client, client.list_containers(name_prefix)!)
+		mut reports := app.container_reports(client, client.list_containers(name_prefix)!)!
 		reports.sort(a.name < b.name)
 		mut c := ['{"local":${web},"container":81,"reachable":false}',
 			'{"local":${port},"container":82,"reachable":true}']
@@ -793,6 +802,57 @@ fn test_a_port_opened_since_drc_started_is_reachable() {
 		app.json = false
 		assert printed_by(status_action, mut app)!.out.contains('reachable on localhost here')
 		listener.close()!
+	})!
+}
+
+fn test_a_port_closed_during_the_inspections_is_not_reachable() {
+	with_host([], fn (host Host, mut app App) ! {
+		port, mut listener := taken(.ip, '127.0.0.1')!
+		app.json = true
+		for name in ['drc-a', 'drc-b'] {
+			host.publishes(name, 'running', '${port}:80')!
+		}
+		// Whichever comes last.
+		for name in ['drc-a', 'drc-b'] {
+			app.state.ports = [port]
+			app.state.save()!
+			os.write_file(os.join_path(host.root, 'closes-ports-at'), '/containers/${name}/json')!
+			printed := printed_by(list_action, mut app)!
+			assert printed.out.count('"reachable":false') == 2, printed.out
+		}
+		listener.close()!
+	})!
+}
+
+fn test_the_json_list_fails_when_the_connection_is_lost() {
+	with_host([], fn (host Host, mut app App) ! {
+		app.json = true
+		host.runs('drc-a')!
+		host.runs('drc-b')!
+		for name in ['drc-a', 'drc-b'] {
+			os.write_file(os.join_path(host.root, 'closes-at'), '/containers/${name}/json')!
+			message := failure_of(fn [mut app] () ! {
+				list_action(mut app, [])!
+			})
+			assert message.contains('looking at drc-'), message
+			os.symlink(os.join_path(host.root, 'engine.sock'), app.state.local_socket())!
+		}
+	})!
+}
+
+fn test_a_tunnel_that_was_replaced_is_open() {
+	with_host([], fn (_ Host, mut app App) ! {
+		assert app.has_tunnel()
+		// The one that this drc knew has ended.
+		mut ended := os.new_process('/bin/sh')
+		ended.set_args(['-c', 'exit 0'])
+		ended.run()
+		app.state.pid = ended.pid
+		ended.wait()
+		ended.close()
+		assert app.has_tunnel()
+		app.state.save()!
+		assert !app.has_tunnel()
 	})!
 }
 
@@ -869,6 +929,7 @@ fn test_the_json_status_tells_what_is_not_known_from_what_is_not_there() {
 		}
 		app.selection = Selection{}
 		app.state.pid = 0
+		app.state.save()!
 		assert printed_by(status_action, mut app)! == Printed{'{"host":"myhost","tunnel_open":false,' + unknown, ''}
 
 		app.json = false

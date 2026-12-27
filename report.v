@@ -36,8 +36,21 @@ struct StatusReport {
 	selected      ?ContainerReport @[json_null]
 }
 
-// container_reports describes containers that the engine has just listed.
-fn (a &App) container_reports(client &engine.Client, containers []engine.Container) []ContainerReport {
+// container_reports describes containers that the engine has just listed. It fails
+// when the connection is lost, since what it would tell may no longer hold.
+fn (a &App) container_reports(client &engine.Client, containers []engine.Container) ![]ContainerReport {
+	mut creations := map[string]engine.Creation{}
+	for container in containers {
+		creations[container.name] = client.container_creation(container.name) or {
+			if !engine.is_answer(err) {
+				return error('looking at ${container.name}: ${err.msg()}')
+			}
+			// The others are worth telling about.
+			eprintln('drc: the image and the ports of ${container.name} are not known: ${err.msg()}')
+			continue
+		}
+	}
+	// Once nothing more is asked, as an inspection may take long.
 	open := a.open_ports()
 	mut reports := []ContainerReport{}
 	for container in containers {
@@ -48,11 +61,7 @@ fn (a &App) container_reports(client &engine.Client, containers []engine.Contain
 			session:  container.name == a.state.container
 			selected: container.name == a.selection.name
 		}
-		// Not the image of the list, which is a mere number once the tag has moved
-		// to another one.
-		creation := client.container_creation(container.name) or {
-			// The others are worth telling about.
-			eprintln('drc: the image and the ports of ${container.name} are not known: ${err.msg()}')
+		creation := creations[container.name] or {
 			reports << partial
 			continue
 		}
@@ -71,6 +80,8 @@ fn (a &App) container_reports(client &engine.Client, containers []engine.Contain
 		}
 		reports << ContainerReport{
 			...partial
+			// Not the image of the list, which is a mere number once the tag has moved
+			// to another one.
 			image: if creation.image == '' { ?string(none) } else { creation.image }
 			ports: ports
 		}
@@ -87,7 +98,7 @@ fn (a &App) status_report() StatusReport {
 		session:       a.unknown_container(a.state.container)
 		selected:      a.unknown_container(a.selection.name)
 	}
-	if !tunnel.alive(a.state.local_socket(), a.state.pid) {
+	if !a.has_tunnel() {
 		return recorded
 	}
 	answered := a.ask_engine(recorded)
@@ -95,8 +106,15 @@ fn (a &App) status_report() StatusReport {
 		...answered
 		// `down` may have closed it meanwhile, to end the wait for an engine that is
 		// stuck.
-		tunnel_open: tunnel.alive(a.state.local_socket(), a.state.pid)
+		tunnel_open: a.has_tunnel()
 	}
+}
+
+// has_tunnel reads the record again: another drc may have replaced the tunnel since
+// this one read it. Without the record, the first one will do.
+fn (a &App) has_tunnel() bool {
+	current := state.load(a.host) or { a.state }
+	return tunnel.alive(current.local_socket(), current.pid)
 }
 
 // ask_engine adds what the engine says to what is recorded.
@@ -119,7 +137,10 @@ fn (a &App) ask_engine(recorded StatusReport) StatusReport {
 		eprintln('drc: the containers are not known: ${err.msg()}')
 		return answered
 	}
-	containers := a.container_reports(client, listed.filter(it.name in names))
+	containers := a.container_reports(client, listed.filter(it.name in names)) or {
+		eprintln('drc: the containers are not known: ${err.msg()}')
+		return answered
+	}
 	return StatusReport{
 		...answered
 		session:  a.known_container(a.state.container, containers)

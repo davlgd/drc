@@ -299,7 +299,7 @@ fn enter_action(mut app App, _args []string) !int {
 fn list_action(mut app App, _args []string) !int {
 	mut client := app.connect()!
 	if app.json {
-		println(as_json(app.container_reports(client, client.list_containers(name_prefix)!))!)
+		println(as_json(app.container_reports(client, client.list_containers(name_prefix)!)!)!)
 		return 0
 	}
 

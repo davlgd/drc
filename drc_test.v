@@ -144,7 +144,10 @@ fn test_ls_and_status_can_print_json() {
 	for verb in ['ls', 'status'] {
 		check_global_flags(['--host', 'myhost', verb, '--json'])!
 		check_global_flags([verb, '--json=true'])!
+		check_global_flags([verb, '--json=false'])!
 		assert parsed(['--host', 'a', verb, '--json']).json
+		assert parsed(['--host', 'a', verb, '--json=true']).json
+		assert !parsed(['--host', 'a', verb, '--json=false']).json
 		assert !parsed(['--host', 'a', verb]).json
 		// The `cli` of V 0.5.3 would print the text output.
 		for value in ['', '1', 'yes', 'TRUE'] {
