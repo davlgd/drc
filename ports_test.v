@@ -204,6 +204,12 @@ fn answer(root string, request string) (int, string) {
 		target
 	}
 	directory := os.join_path(root, 'containers')
+	// The tunnel is closed during this request.
+	if path == os.read_file(os.join_path(root, 'closes-at')) or { '' } {
+		closed := state.load('myhost') or { return 500, '{}' }
+		os.rm(closed.local_socket()) or {}
+		return 500, '{"message":"no answer"}'
+	}
 	if path.starts_with('/containers/json') {
 		if os.exists(os.join_path(directory, 'drc-wedges')) {
 			return 500, '{"message":"no answer"}'
@@ -811,6 +817,25 @@ fn test_the_json_status_only_looks_at_what_it_describes() {
 		printed = printed_by(status_action, mut app)!
 		assert printed.err == ''
 		assert printed.out.ends_with('"session":null,"selected":null}'), printed.out
+	})!
+}
+
+fn test_the_json_status_notices_that_the_tunnel_closes() {
+	with_host([], fn (host Host, mut app App) ! {
+		app.json = true
+		app.state.container = 'drc-a'
+		app.state.save()!
+		host.runs('drc-a')!
+		for path, engine in {
+			'/version':               'null'
+			'/containers/drc-a/json': '"Docker 1.2.3"'
+		} {
+			os.write_file(os.join_path(host.root, 'closes-at'), path)!
+			printed := printed_by(status_action, mut app)!
+			assert printed.out.starts_with('{"host":"myhost","tunnel_open":false,"engine":${engine},'), printed.out
+			assert printed.err != ''
+			os.symlink(os.join_path(host.root, 'engine.sock'), app.state.local_socket())!
+		}
 	})!
 }
 

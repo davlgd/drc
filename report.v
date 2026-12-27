@@ -90,18 +90,25 @@ fn (a &App) status_report() StatusReport {
 	if !tunnel.alive(a.state.local_socket(), a.state.pid) {
 		return recorded
 	}
+	answered := a.ask_engine(recorded)
+	return StatusReport{
+		...answered
+		// `down` may have closed it meanwhile, to end the wait for an engine that is
+		// stuck.
+		tunnel_open: tunnel.alive(a.state.local_socket(), a.state.pid)
+	}
+}
+
+// ask_engine adds what the engine says to what is recorded.
+fn (a &App) ask_engine(recorded StatusReport) StatusReport {
 	client := engine.new(a.state.local_socket())
 	engine_version := client.version() or {
 		eprintln('drc: the engine is unreachable, run `drc --host ${a.host} doctor` for the details: ${err.msg()}')
-		return StatusReport{
-			...recorded
-			tunnel_open: true
-		}
+		return recorded
 	}
 	answered := StatusReport{
 		...recorded
-		tunnel_open: true
-		engine:      '${engine_name(a.state.socket)} ${engine_version}'
+		engine: '${engine_name(a.state.socket)} ${engine_version}'
 	}
 	// A container that is not in the document is no reason to wait nor to warn.
 	names := [a.state.container, a.selection.name].filter(it.starts_with(name_prefix))
@@ -152,9 +159,9 @@ fn (a &App) known_container(name string, containers []ContainerReport) ?Containe
 	}
 }
 
-// open_ports returns the ports that the tunnel really has open here. One is
-// recorded before it is opened, so an interrupted drc may have left one that
-// nothing listens on.
+// open_ports returns the recorded ports that something listens on here. One is
+// recorded before it is opened, so an interrupted drc may have left one that nothing
+// has, or that another program took since.
 //
 // The record is read again: another drc may have started a container since this one
 // read it. `up` opens the ports first, so those of a container that was seen running

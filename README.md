@@ -176,7 +176,7 @@ $ drc status --json | jq '.session.name, .tunnel_open'
 true
 ```
 
-- `ports` lists what the container publishes the way `up --publish` does, on `127.0.0.1` of the host and under a fixed number: `localhost:<local>` leads to its port `<container>` when `reachable` is true. Other ports, that another client may have published, are not listed.
+- `ports` lists what the container publishes the way `up --publish` does, on `127.0.0.1` of the host and under a fixed number: `localhost:<local>` leads to its port `<container>` when `reachable` is true. drc only checks that it recorded the port and that something listens on it here: if a drc was interrupted while opening it, that may be another program. Other ports, that another client may have published, are not listed.
 - `status` holds `host`, `tunnel_open`, `engine`, `engine_socket`, `session` and `selected`. The last two describe a container as `ls` does, or are `null` when none is recorded or selected. The other containers are only in `ls`.
 - `null` means that drc does not know, except for the `image` of a container that was not made from one: it is `null` too, while `status` and `ports` are known. Like the text one, `status --json` never opens a tunnel: when it is closed, only the names of the containers are known, and `ls --json` tells the rest.
 - A session or selected container that is not on the host, because someone removed it for example, is still named by `status`, with `running` at `false`, `ports` empty, and `image` and `status` at `null`.
