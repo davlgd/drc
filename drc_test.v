@@ -87,6 +87,69 @@ fn test_an_empty_host_does_not_fall_back_to_another_one() {
 	}
 }
 
+// parsed returns what the action of `up` would receive for these arguments.
+fn parsed(arguments []string) App {
+	mut drc := drc_command()
+	for mut command in drc.commands {
+		if command.name == 'up' {
+			command.execute = fn (cmd Command) ! {
+				mut app := App{}
+				app.read_flags(cmd)
+				os.setenv('DRC_TEST_UP', [cmd.flags.get_string('host')!, cmd.args.join(' '),
+					app.published_ports.join(' ')].join(','), true)
+			}
+		}
+	}
+	os.unsetenv('DRC_TEST_UP')
+	drc.setup()
+	mut line := ['drc']
+	line << spelled_out(arguments)
+	drc.parse(line)
+	seen := os.getenv('DRC_TEST_UP').split(',')
+	return App{
+		host:            seen[0]
+		published_ports: seen[2].fields()
+		selection:       Selection{
+			name: seen[1]
+		}
+	}
+}
+
+fn test_the_flags_of_up_reach_it() {
+	for arguments in [
+		['-H=a', 'up', '--publish', '8081:8080', '-p', ':80', 'alpine', 'b'],
+		['--host', 'a', 'up', '-p=8081:8080', '-p=:80', 'alpine', 'b'],
+		['up', '-H=a', '--publish=8081:8080', '--publish=:80', 'alpine', 'b'],
+	] {
+		app := parsed(arguments)
+		assert app.host == 'a', arguments.str()
+		assert app.published_ports == ['8081:8080', ':80'], arguments.str()
+		assert app.selection.name == 'alpine b', arguments.str()
+	}
+}
+
+fn test_what_belongs_to_the_container_is_not_spelled_out() {
+	for verb in ['x', 'exec', 'sh'] {
+		assert spelled_out(['-H=a', verb, '-H=b', '-p=80']) == ['--host=a', verb, '-H=b', '-p=80']
+	}
+	assert spelled_out(['cp', '-p=80']) == ['cp', '-p=80']
+	assert spelled_out([]) == []
+}
+
+fn test_a_mistyped_mapping_is_not_cut() {
+	// The `cli` of V 0.5.3 would publish 8081 alone.
+	for flag in ['--publish', '-p'] {
+		mut message := ''
+		check_global_flags(['--host', 'myhost', 'up', '${flag}=8081=8080', 'alpine']) or {
+			message = err.msg()
+		}
+		assert message.contains('not `8081=8080`'), flag
+		check_global_flags(['up', '${flag}=8081:8080', 'alpine'])!
+		// These belong to the container.
+		check_global_flags(['x', 'tool', '${flag}=a=b'])!
+	}
+}
+
 fn test_a_host_named_like_a_verb_can_be_attached() {
 	mut message := ''
 	check_global_flags(['--host', 'exec', 'ls']) or { message = err.msg() }

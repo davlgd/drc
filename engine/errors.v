@@ -23,7 +23,7 @@ pub fn (e ApiError) code() int {
 // is_not_found reports whether err is the engine saying an object does not
 // exist.
 pub fn is_not_found(err IError) bool {
-	return err is ApiError && err.code() == 404
+	return err.code() == 404
 }
 
 // api_error turns the engine's JSON error body into a typed error.

@@ -16,6 +16,29 @@ struct PortFailure {
 	reason    string
 }
 
+// PortConflict is a port that a new container cannot have here, whereas it could have
+// another one.
+struct PortConflict {
+	Error
+	port   int
+	reason string
+}
+
+fn (c PortConflict) msg() string {
+	return c.reason
+}
+
+// with_way_out tells how to do without a port that was asked for and is taken. It is
+// for a new container: the ports of the others cannot change.
+fn with_way_out(err IError, asked []engine.Port) IError {
+	port := if err is PortConflict { err.port } else { 0 }
+	wanted := asked.filter(it.host == port)
+	if port == 0 || wanted.len == 0 {
+		return err
+	}
+	return error('${err.msg()} (`--publish :${wanted[0].container}` lets drc pick a free one)')
+}
+
 // concerns tells whether a command on a container has to speak of the failure. Those
 // of the other containers are left to `status`.
 fn (f PortFailure) concerns(container string) bool {
@@ -28,35 +51,115 @@ fn (f PortFailure) msg() string {
 		// It says itself whether the port is still open.
 		return f.reason
 	}
-	return 'port ${f.port} of ${f.container} is not reachable here: ${f.reason}'
+	return 'localhost:${f.port} does not lead to ${f.container}: ${f.reason}'
 }
 
-// check_ports returns the ports asked for, without the repeated ones.
-fn check_ports(ports []int) ![]int {
-	mut checked := []int{}
-	for port in ports {
-		if port < 1 || port > 65535 {
-			return error('--publish needs a port between 1 and 65535')
+// parse_ports reads the values of --publish, without the repeated ones: `8080` for
+// the same number here and in the container, `8081:8080` for 8081 here, `:8080` for
+// a port here that drc picks.
+fn parse_ports(values []string) ![]engine.Port {
+	mut ports := []engine.Port{}
+	for value in values {
+		here, inside := value.split_once(':') or { value, value }
+		port := engine.Port{
+			host:      if here == '' && inside != '' { 0 } else { parse_port(value, here)! }
+			container: parse_port(value, inside)!
 		}
-		if port !in checked {
-			checked << port
+		if port in ports {
+			continue
+		}
+		if port.host != 0 && ports.any(it.host == port.host) {
+			return error('--publish cannot use port ${port.host} here for two ports of the container')
+		}
+		ports << port
+	}
+	return ports
+}
+
+fn parse_port(value string, digits string) !int {
+	port := if digits.len <= 5 && digits.contains_only('0123456789') { digits.int() } else { 0 }
+	if port < 1 || port > 65535 {
+		return error(publish_usage(value))
+	}
+	return port
+}
+
+fn publish_usage(value string) string {
+	return '--publish takes `8080`, `8081:8080` or `:8080`, with ports between 1 and 65535, not `${value}`'
+}
+
+// existing_ports returns the ports of a container that are those asked for. When
+// drc was to pick one, any other that leads to the right place will do: preferably
+// one that can be opened here.
+fn (a &App) existing_ports(name string, asked []engine.Port, published []engine.Port) ![]engine.Port {
+	mut ports := []engine.Port{}
+	for port in asked.filter(it.host != 0) {
+		if port !in published {
+			return error(refusal(a.host, name, port, published))
+		}
+		ports << port
+	}
+	for port in asked.filter(it.host == 0) {
+		found := published.filter(it.container == port.container)
+		if found.len == 0 {
+			return error(refusal(a.host, name, port, published))
+		}
+		// The one that drc picked, when another was asked for by its number.
+		others := found.filter(it !in ports)
+		usable := others.filter(it.host in a.state.ports || tunnel.is_free(it.host))
+		if usable.len > 0 {
+			ports << usable[0]
+		} else if others.len > 0 {
+			ports << others[0]
 		}
 	}
-	return checked
+	return ports
 }
 
-// Published is a container that runs, and the ports it publishes.
+// refusal says why a container that exists cannot have a port. The one that it
+// publishes under another number may do: removing the container would lose it.
+fn refusal(host string, name string, port engine.Port, published []engine.Port) string {
+	others := published.filter(it.container == port.container).map(it.host.str())
+	if others.len > 0 {
+		return '${name} already exists and publishes its port ${port.container} on ${others.join(', ')}, not on ${port.host}: use that one, or remove the container with ${removal(host, name)}, or pick another name'
+	}
+	return '${name} already exists and does not publish its port ${port.container} on a fixed port of 127.0.0.1, which only a new container can: remove it with ${removal(host, name)} or pick another name'
+}
+
+// picked_lines tells which ports were found for those that drc was to pick.
+fn picked_lines(name string, asked []engine.Port, ports []engine.Port) []string {
+	mut lines := []string{}
+	for port in ports.filter(engine.Port{0, it.container} in asked) {
+		// One asked for by its number is only the answer when there is no other.
+		if port in asked && ports.any(it.container == port.container && it !in asked) {
+			continue
+		}
+		lines << 'port ${port.container} of ${name} is ${port.host} on localhost here'
+	}
+	return lines
+}
+
+fn host_ports(ports []engine.Port) []int {
+	return ports.map(it.host)
+}
+
+// Published is a container and the ports it publishes.
 struct Published {
 	name  string
 	image string
-	ports []int
+	ports []engine.Port
 }
 
-// published_containers lists the containers of drc that publish ports now. One
-// whose name drc would refuse cannot be managed by it, and no engine creates one.
+// published_containers lists the containers of drc that publish ports now.
 fn (a &App) published_containers(client &engine.Client) ![]Published {
+	return a.publishers(client, client.list_containers(name_prefix)!.filter(it.is_running))
+}
+
+// publishers keeps the containers that publish ports. One whose name drc would
+// refuse cannot be managed by it, and no engine creates one.
+fn (a &App) publishers(client &engine.Client, among []engine.Container) ![]Published {
 	mut containers := []Published{}
-	for container in client.list_containers(name_prefix)!.filter(it.is_running && is_safe_name(it.name)) {
+	for container in among.filter(is_safe_name(it.name)) {
 		// One removed since then has no ports either.
 		creation := client.container_creation(container.name) or {
 			// Going on without it would close its ports.
@@ -69,10 +172,11 @@ fn (a &App) published_containers(client &engine.Client) ![]Published {
 	return containers
 }
 
+// all_ports returns the ports of the host that the containers use.
 fn all_ports(containers []Published) []int {
 	mut ports := []int{}
 	for container in containers {
-		ports << container.ports
+		ports << host_ports(container.ports)
 	}
 	return ports
 }
@@ -129,7 +233,7 @@ fn (mut a App) change_ports(client &engine.Client, own []int) ![]PortFailure {
 		}
 	}
 	for container in containers {
-		for port in container.ports {
+		for port in host_ports(container.ports) {
 			a.open_port(port) or { failures << PortFailure{container.name, port, err.msg()} }
 		}
 	}
@@ -154,8 +258,8 @@ fn (a &App) unchanged_ports(containers []Published, reason string) []PortFailure
 		}
 	}
 	for container in containers {
-		for port in container.ports.filter(it !in a.state.ports) {
-			failures << PortFailure{container.name, port, reason}
+		for port in container.ports.filter(it.host !in a.state.ports) {
+			failures << PortFailure{container.name, port.host, reason}
 		}
 	}
 	return failures
@@ -168,7 +272,10 @@ fn (mut a App) open_port(port int) ! {
 			if port in a.state.ports {
 				a.close_port(port)!
 			}
-			return error('port ${port} is already in use on this machine')
+			return PortConflict{
+				port:   port
+				reason: 'port ${port} is already in use on this machine'
+			}
 		}
 		mut ports := a.state.ports.filter(it != port)
 		ports << port
@@ -179,6 +286,12 @@ fn (mut a App) open_port(port int) ! {
 		// One of the two addresses may be open. It stays recorded if it cannot
 		// be closed.
 		a.close_port(port) or { return error('${reason}, and ${err.msg()}') }
+		if !tunnel.is_free(port) {
+			return PortConflict{
+				port:   port
+				reason: reason
+			}
+		}
 		return error(reason)
 	}
 }
@@ -205,10 +318,15 @@ fn still_open(port int, reason string) string {
 // reserve_ports opens the ports of a container that `up` is about to start, so
 // that one that is taken stops it before anything is created. Until the container
 // runs, the sync_ports of any drc closes them again.
-fn (mut a App) reserve_ports(client &engine.Client, name string, ports []int) ! {
-	if ports.len == 0 {
-		return
+//
+// It returns them with the ones that it had to pick. Those are chosen among the
+// ports that are free here: the engine tells about the host when the container
+// starts.
+fn (mut a App) reserve_ports(client &engine.Client, name string, asked []engine.Port) ![]engine.Port {
+	if asked.len == 0 {
+		return []
 	}
+	known := host_ports(asked)
 
 	turn := a.state.acquire(a.host)!
 	defer {
@@ -216,23 +334,48 @@ fn (mut a App) reserve_ports(client &engine.Client, name string, ports []int) ! 
 	}
 	// Listed once the lock is held: a container may have started during the wait.
 	for container in a.published_containers(client)! {
-		for port in container.ports {
-			if port in ports && container.name != name {
-				return error('port ${port} is already published by ${container.name}')
+		for port in host_ports(container.ports) {
+			if port in known && container.name != name {
+				return PortConflict{
+					port:   port
+					reason: 'port ${port} is already published by ${container.name}'
+				}
 			}
 		}
 	}
 	a.reload()!
 	tunnel.check_control(a.host, a.state.local_socket()) or {
-		if ports.all(it in a.state.ports) {
+		if known.all(it in a.state.ports) {
 			// Opened by an older drc, which asked for these ports from the start.
-			return
+			return asked
 		}
 		return err
 	}
-	for port in ports {
+	ports := a.pick_ports(client, asked, tunnel.free_port)!
+	for port in host_ports(ports) {
 		a.open_port(port)!
 	}
+	return ports
+}
+
+// pick_ports chooses the ports that are left to drc, with a function that returns a
+// free one outside of those excluded. It is called with the lock held, so that two
+// drc do not pick the same one. The ports of the containers that are stopped are
+// excluded too: these would no longer start.
+fn (a &App) pick_ports(client &engine.Client, asked []engine.Port, next_free fn (excluded []int) !int) ![]engine.Port {
+	if asked.all(it.host != 0) {
+		return asked
+	}
+	mut excluded := all_ports(a.publishers(client, client.list_containers(name_prefix)!)!)
+	excluded << a.state.ports
+	excluded << host_ports(asked)
+	mut ports := []engine.Port{}
+	for port in asked {
+		host := if port.host != 0 { port.host } else { next_free(excluded)! }
+		excluded << host
+		ports << engine.Port{host, port.container}
+	}
+	return ports
 }
 
 // record_ports is called with the lock held. `down` does not take it, so the
@@ -258,8 +401,8 @@ fn (a &App) port_report(client &engine.Client) ![]string {
 fn published_lines(host string, containers []Published, forwarded []int) []string {
 	mut lines := []string{}
 	for container in containers {
-		reachable := container.ports.filter(it in forwarded)
-		missing := container.ports.filter(it !in forwarded)
+		reachable := container.ports.filter(it.host in forwarded)
+		missing := container.ports.filter(it.host !in forwarded)
 		if reachable.len > 0 {
 			lines << '${join_ports(reachable)} by ${container.name}, reachable on localhost here'
 		}
@@ -276,7 +419,7 @@ fn published_lines(host string, containers []Published, forwarded []int) []strin
 	published := all_ports(containers)
 	unused := forwarded.filter(it !in published)
 	if unused.len > 0 {
-		lines << '${join_ports(unused)} by no container that runs, but open here: an `up` is still at work, or the next one will close it or say why it cannot'
+		lines << '${unused.map(it.str()).join(', ')} by no container that runs, but open here: an `up` is still at work, or the next one will close it or say why it cannot'
 	}
 	return lines
 }
@@ -286,6 +429,6 @@ fn is_safe_image(image string) bool {
 	return image != '' && image.bytes().all(it.is_alnum() || it in [`.`, `_`, `-`, `/`, `:`, `@`])
 }
 
-fn join_ports(ports []int) string {
+fn join_ports(ports []engine.Port) string {
 	return ports.map(it.str()).join(', ')
 }

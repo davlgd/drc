@@ -1,5 +1,6 @@
 module tunnel
 
+import net
 import net.unix
 import os
 import time
@@ -184,6 +185,38 @@ fn test_a_recorded_pid_that_another_program_has_is_left_alone() {
 	child.signal_kill()
 	child.wait()
 	child.close()
+}
+
+fn test_a_port_that_is_excluded_is_not_picked() {
+	free_port([]int{len: 65536, init: index}) or {
+		assert err.msg().contains('no free port')
+		return
+	}
+	assert false, 'every port was excluded'
+}
+
+fn test_a_port_is_picked_below_those_that_the_system_gives() {
+	for _ in 0 .. 50 {
+		port := free_port([])!
+		assert port >= first_pick && port < 32768
+	}
+}
+
+fn test_a_port_that_drc_could_not_open_is_not_free() {
+	// On macOS and the BSDs, only an attempt to connect notices this one.
+	mut everywhere := net.listen_tcp(.ip, '0.0.0.0:0')!
+	assert !is_free(int(everywhere.addr()!.port()!))
+	everywhere.close()!
+
+	mut listener := net.listen_tcp(.ip6, '[::1]:0') or { return }
+	port := int(listener.addr()!.port()!)
+	assert !is_free(port)
+	listener.close()!
+	assert is_free(port)
+	// Not when the tests run as root.
+	if bind_error(ipv4_loopback, 81) == C.EACCES {
+		assert !is_free(81)
+	}
 }
 
 // shell_with runs a shell that handles SIGTERM as told, and never ends by itself.

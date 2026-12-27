@@ -82,12 +82,37 @@ fn test_an_oversized_payload_is_refused_rather_than_fatal() {
 fn test_published_ports_bind_to_the_host_loopback_only() {
 	// Binding to 0.0.0.0 on the host would put the container on its network;
 	// reaching it is the tunnel's job.
-	request := create_request('drc-a', 'alpine', ['true'], [8080])
+	request := create_request('drc-a', 'alpine', ['true'], [Port{8080, 8080}])
 	encoded := json2.encode(request, escape_unicode: true)
 	assert encoded.contains('"ExposedPorts":{"8080/tcp":{}}')
 	assert encoded.contains('"HostIp":"127.0.0.1"')
 	assert encoded.contains('"HostPort":"8080"')
 	assert !encoded.contains('0.0.0.0')
+}
+
+fn test_a_port_can_have_another_number_on_the_host() {
+	ports := [Port{8082, 80}, Port{8081, 80}, Port{5432, 5432}]
+	request := create_request('drc-a', 'alpine', ['true'], ports)
+	encoded := json2.encode(request, escape_unicode: true)
+	assert encoded.contains('"80/tcp":[{"HostIp":"127.0.0.1","HostPort":"8082"},{"HostIp":"127.0.0.1","HostPort":"8081"}]'), encoded
+	creation := decode_creation('{"Config":{"Image":"alpine"},"HostConfig":${encoded.all_after('"HostConfig":')}')!
+	// Sorted by their number on the host, whatever the order of the engine.
+	assert creation.ports == [Port{5432, 5432}, Port{8081, 80}, Port{8082, 80}]
+	assert creation.ports.map(it.str()) == ['5432', '8081 -> 80', '8082 -> 80']
+}
+
+fn test_a_port_taken_on_the_host_is_told_from_the_other_failures() {
+	for message in [
+		'driver failed programming external connectivity on endpoint drc-a: Bind for 127.0.0.1:8080 failed: port is already allocated',
+		'failed to bind host port for 127.0.0.1:8080:172.17.0.2:80/tcp: address already in use',
+		'rootlessport listen tcp 127.0.0.1:8080: bind: address already in use',
+		"pasta failed with exit code 1: Failed to bind port 8080 (Address already in use) for option '-t 127.0.0.1/8080-8080:80-80', exiting",
+	] {
+		assert is_port_taken(error(message)), message
+		assert taken_port(error(message)) == 8080, message
+	}
+	assert !is_port_taken(error('the container name "/drc-a" is already in use'))
+	assert taken_port(error('port is already allocated')) == 0
 }
 
 fn test_a_container_that_does_not_run_is_told_from_the_others() {
@@ -107,7 +132,7 @@ fn test_the_ports_a_container_was_created_with_are_read_back() {
 		"71/tcp":[{"HostIp":"127.0.0.1","HostPort":"99999"}],
 		"90/tcp":[{"HostIp":"127.0.0.1","HostPort":""}]}}}')!
 	assert creation.image == 'alpine'
-	assert creation.ports == [8080]
+	assert creation.ports == [Port{8080, 8080}]
 	for bindings in ['{}', 'null', '{"80/tcp":null}'] {
 		assert decode_creation('{"Config":{"Image":"alpine"},"HostConfig":{"PortBindings":${bindings}}}')!.ports == []
 	}

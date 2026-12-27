@@ -2,6 +2,7 @@ module tunnel
 
 import net
 import os
+import rand
 
 // Published ports are opened on both loopback addresses, since `localhost` may
 // mean either. Naming them matters: without an address, ssh is content with one
@@ -71,6 +72,29 @@ pub fn is_answered(port int) bool {
 pub fn is_open(port int) bool {
 	return bind_error(ipv4_loopback, port) == C.EADDRINUSE
 		|| bind_error(ipv6_loopback, port) == C.EADDRINUSE
+}
+
+// is_free tells whether drc could open a port of this machine.
+pub fn is_free(port int) bool {
+	return !is_answered(port)
+		&& [ipv4_loopback, ipv6_loopback].all(bind_error(it, port) !in [C.EADDRINUSE, C.EACCES])
+}
+
+// The ports that drc picks. A container keeps its own, so they are below those that
+// Linux (from 32768) and macOS (from 49152) give to any program that asks for one.
+const first_pick = 20000
+const last_pick = 32000
+
+// free_port returns a port that drc could open, and that is not one of those
+// excluded.
+pub fn free_port(excluded []int) !int {
+	for _ in 0 .. 20 {
+		port := rand.int_in_range(first_pick, last_pick)!
+		if port !in excluded && is_free(port) {
+			return port
+		}
+	}
+	return error('no free port was found on this machine')
 }
 
 // check_bind fails when an errno means that a port is out of reach. The others only

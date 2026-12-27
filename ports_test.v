@@ -115,7 +115,7 @@ fn (h Host) runs(name string, ports ...int) ! {
 }
 
 fn (h Host) has(name string, status string, ports ...int) ! {
-	os.write_file(os.join_path(h.root, 'containers', name), '${status} ${ports.map(it.str()).join(' ')}')!
+	os.write_file(os.join_path(h.root, 'containers', name), '${status} ${ports.map('${it}:${it}').join(' ')}')!
 }
 
 fn (h Host) loses(name string) ! {
@@ -133,6 +133,16 @@ fn (h Host) sees_the_program_on(port int) ! {
 	$if linux {
 		h.refuses(both(port))!
 	}
+}
+
+// fails_to_start gives the reasons why the next containers do not start.
+fn (h Host) fails_to_start(reasons ...string) ! {
+	os.write_file(os.join_path(h.root, 'failures'), reasons.join('\n'))!
+}
+
+// publishes creates a container with ports as `host:container`.
+fn (h Host) publishes(name string, status string, ports ...string) ! {
+	os.write_file(os.join_path(h.root, 'containers', name), '${status} ${ports.join(' ')}')!
 }
 
 // opened marks ports as open on this machine.
@@ -211,11 +221,20 @@ fn answer(root string, request string) (int, string) {
 	}
 	if path.starts_with('/containers/create') {
 		mut ports := []string{}
-		for part in request.split('"HostPort":"')[1..] {
-			ports << part.all_before('"')
+		parts := request.all_after('"PortBindings":{').split('/tcp":[')
+		for i in 1 .. parts.len {
+			for binding in parts[i].split('"HostPort":"')[1..] {
+				ports << binding.all_before('"') + ':' + parts[i - 1].all_after_last('"')
+			}
 		}
 		os.write_file(os.join_path(directory, path.all_after('name=')), 'created ${ports.join(' ')}') or {}
-		return 201, '{}'
+		if os.exists(os.join_path(root, 'replace-it')) {
+			// By another container of the same name.
+			os.write_file(os.join_path(root, 'replaced'), '') or {}
+		}
+		return 201, os.read_file(os.join_path(root, 'created')) or {
+			'{"Id":"id-of-${path.all_after('name=')}"}'
+		}
 	}
 	if path.starts_with('/images/') {
 		os.write_file(os.join_path(root, 'image-wanted'), '') or {}
@@ -223,6 +242,13 @@ fn answer(root string, request string) (int, string) {
 		interlude := os.join_path(root, 'interlude')
 		if os.exists(interlude) {
 			mut other := state.load('myhost') or { return 500, '{}' }
+			if os.read_file(interlude) or { '' } == 'takes them' {
+				// Then a program takes the ports.
+				os.write_file(interlude, both(...other.ports).join('\n')) or {}
+				for address in both(...other.ports) {
+					os.rm(os.join_path(root, 'open', address)) or {}
+				}
+			}
 			other.ports = []
 			other.save() or { return 500, '{}' }
 			os.mv(interlude, os.join_path(root, 'busy')) or {}
@@ -232,27 +258,55 @@ fn answer(root string, request string) (int, string) {
 		return 200, '{}'
 	}
 	escaped := path.all_after('/containers/').all_before('?').all_before('/')
-	name := urllib.query_unescape(escaped) or { return 400, '{}' }
+	identifier := urllib.query_unescape(escaped) or { return 400, '{}' }
+	name := identifier.trim_string_left('id-of-')
+	if name != identifier && os.exists(os.join_path(root, 'replaced')) {
+		return 404, '{"message":"No such container"}'
+	}
 	file := os.join_path(directory, name)
 	content := os.read_file(file) or { return 404, '{"message":"No such container"}' }
 	if method == 'DELETE' {
+		if content.starts_with('running') && !path.contains('force=true') {
+			return 409, '{"message":"cannot remove a running container"}'
+		}
+		if name != identifier && !path.contains('v=true') {
+			return 500, '{"message":"its anonymous volumes would stay"}'
+		}
 		os.rm(file) or {}
 		return 204, ''
 	}
 	if path.ends_with('/start') {
-		if os.exists(os.join_path(root, 'does-not-start')) {
-			return 500, '{"message":"no such runtime"}'
+		// The reasons why the next ones do not start.
+		failures := os.join_path(root, 'failures')
+		reasons := os.read_lines(failures) or { [] }
+		if reasons.len > 0 {
+			os.write_file(failures, reasons[1..].join('\n')) or {}
+			if reasons[0].starts_with('Another drc') {
+				os.write_file(file, 'running ${content.all_after(' ')}') or {}
+			}
+			if reasons[0].starts_with('Replaced') {
+				// By another container of the same name.
+				os.write_file(os.join_path(root, 'replaced'), '') or {}
+			}
+			return 500, '{"message":"${reasons[0]}"}'
 		}
 		// This one ends as soon as it starts.
 		status := if name == 'drc-short' { 'exited' } else { 'running' }
 		os.write_file(file, '${status} ${content.all_after(' ')}') or {}
 		return 204, ''
 	}
-	bindings := content.all_after(' ').fields().map('"${it}/tcp":[{"HostIp":"127.0.0.1","HostPort":"${it}"}]')
 	if os.exists(os.join_path(root, 'damaged')) {
 		return 500, '{"message":"cannot inspect it"}'
 	}
 	image := os.read_file(os.join_path(root, 'image')) or { 'docker.io/library/alpine' }
+	mut by_port := map[string][]string{}
+	for port in content.all_after(' ').fields() {
+		by_port[port.all_after(':')] << '{"HostIp":"127.0.0.1","HostPort":"${port.all_before(':')}"}'
+	}
+	mut bindings := []string{}
+	for port, hosts in by_port {
+		bindings << '"${port}/tcp":[${hosts.join(',')}]'
+	}
 	return 200, '{"Config":{"Image":"${image}"},"HostConfig":{"PortBindings":{${bindings.join(',')}}}}'
 }
 
@@ -262,13 +316,17 @@ fn client_of(app &App) &engine.Client {
 }
 
 // Ports for the tests. Only ssh and the engine are fake: a program that already has
-// one of these on this machine would be noticed.
-const web = free_from(8080)
-const database = free_from(5432)
-const spare = free_from(9090)
+// one of these on this machine would be noticed. Each run has its own, because
+// looking whether a port is free takes it for a moment.
+const web = free_from(0)
+const database = free_from(10)
+const spare = free_from(20)
+const second_web = free_from(30)
 
-fn free_from(first int) int {
-	for port in first .. first + 200 {
+fn free_from(offset int) int {
+	// Below those that drc picks.
+	first := 12000 + os.getpid() % 200 * 40 + offset
+	for port in first .. first + 10 {
 		if !tunnel.is_open(port) && !tunnel.is_answered(port) {
 			return port
 		}
@@ -304,11 +362,22 @@ fn said_by(action fn () !) !string {
 	return errors.join('\n')
 }
 
+// printed_by returns what an action that succeeds says on stdout.
+fn printed_by(action fn () !) !string {
+	mut capture := os.stdio_capture()!
+	action() or {
+		capture.finish()
+		return err
+	}
+	lines, _ := capture.finish()
+	return lines.join('\n')
+}
+
 fn test_up_adds_its_ports_and_rm_only_closes_those() {
 	with_host([], fn (host Host, mut app App) ! {
-		app.published_ports = [web]
+		app.published_ports = [web.str()]
 		assert up_action(mut app, ['alpine', 'a'])! == 0
-		app.published_ports = [database]
+		app.published_ports = [database.str()]
 		assert up_action(mut app, ['alpine', 'b'])! == 0
 		assert host.open() == both(web, database)
 		// Through the same tunnel: a new one would interrupt the other commands.
@@ -332,9 +401,9 @@ fn test_a_forwarded_port_that_answers_is_left_open() {
 		host.opened(port)!
 		app.state.ports = [port]
 		app.state.save()!
-		app.published_ports = [port]
+		app.published_ports = [port.str()]
 		assert up_action(mut app, ['alpine', 'a'])! == 0
-		app.published_ports = [database]
+		app.published_ports = [database.str()]
 		assert up_action(mut app, ['alpine', 'b'])! == 0
 		listener.close()!
 		assert host.open() == both(port, database)
@@ -348,7 +417,7 @@ fn test_up_can_be_repeated_and_restarts_what_had_stopped() {
 		host.has('drc-a', 'exited', web)!
 		up_action(mut app, ['alpine', 'a'])!
 		assert host.open() == both(web)
-		app.published_ports = [web]
+		app.published_ports = [web.str()]
 		up_action(mut app, ['alpine', 'a'])!
 		assert host.open() == both(web)
 	})!
@@ -357,11 +426,11 @@ fn test_up_can_be_repeated_and_restarts_what_had_stopped() {
 fn test_a_container_does_not_get_ports_after_its_creation() {
 	with_host([], fn (host Host, mut app App) ! {
 		host.runs('drc-a', database)!
-		app.published_ports = [database, web]
+		app.published_ports = [database.str(), web.str()]
 		message := failure_of(fn [mut app] () ! {
 			up_action(mut app, ['alpine', 'a'])!
 		})
-		assert message.contains('does not publish ${web}'), message
+		assert message.contains('does not publish its port ${web}'), message
 		assert message.contains('drc --host myhost rm drc-a'), message
 	})!
 }
@@ -369,7 +438,7 @@ fn test_a_container_does_not_get_ports_after_its_creation() {
 fn test_a_port_that_is_taken_stops_up_before_anything_is_created() {
 	with_host([], fn (host Host, mut app App) ! {
 		host.runs('drc-a', database)!
-		app.published_ports = [database]
+		app.published_ports = [database.str()]
 		up := fn [mut app] () ! {
 			up_action(mut app, ['alpine', 'b'])!
 		}
@@ -378,7 +447,7 @@ fn test_a_port_that_is_taken_stops_up_before_anything_is_created() {
 
 		port, mut listener := taken(.ip, '127.0.0.1')!
 		host.refuses(['127.0.0.1:${port}'])!
-		app.published_ports = [spare, port]
+		app.published_ports = [spare.str(), port.str()]
 		message = failure_of(fn [mut app] () ! {
 			up_action(mut app, ['alpine', 'b'])!
 		})
@@ -394,17 +463,19 @@ fn test_a_port_that_is_taken_stops_up_before_anything_is_created() {
 }
 
 fn test_up_does_not_succeed_when_a_port_it_was_asked_for_is_closed() {
-	with_host([], fn (host Host, mut app App) ! {
-		app.published_ports = [web]
-		message := failure_of(fn [mut app] () ! {
-			up_action(mut app, ['alpine', 'short'])!
-		})
-		assert message.contains('stopped as soon as'), message
-		assert host.open() == []
-	})!
+	for value in [web.str(), ':80'] {
+		with_host([], fn [value] (host Host, mut app App) ! {
+			app.published_ports = [value]
+			message := failure_of(fn [mut app] () ! {
+				up_action(mut app, ['alpine', 'short'])!
+			})
+			assert message.contains('stopped as soon as'), message
+			assert host.open() == []
+		})!
+	}
 	// Nothing is known of the ports once the engine fails.
 	with_host([], fn (host Host, mut app App) ! {
-		app.published_ports = [web]
+		app.published_ports = [web.str()]
 		message := failure_of(fn [mut app] () ! {
 			up_action(mut app, ['alpine', 'wedges'])!
 		})
@@ -441,11 +512,11 @@ fn test_the_ports_of_a_tunnel_opened_by_an_older_drc_are_kept() {
 	with_host([web], fn (host Host, mut app App) ! {
 		os.rm(app.state.local_socket().replace('.sock', '.ctl'))!
 		host.has('drc-a', 'exited', web)!
-		app.published_ports = [web]
+		app.published_ports = [web.str()]
 		up_action(mut app, ['alpine', 'a'])!
 		assert state.load('myhost')!.ports == [web]
 
-		app.published_ports = [database]
+		app.published_ports = [database.str()]
 		message := failure_of(fn [mut app] () ! {
 			up_action(mut app, ['alpine', 'b'])!
 		})
@@ -481,8 +552,8 @@ fn test_a_port_closed_with_the_tunnel_is_not_said_to_be_open() {
 fn test_a_port_that_a_failed_command_leaves_open_is_said() {
 	with_host([], fn (host Host, mut app App) ! {
 		host.refuses(['stuck 127.0.0.1:${web}'])!
-		os.write_file(os.join_path(host.root, 'does-not-start'), '')!
-		app.published_ports = [web]
+		host.fails_to_start('no such runtime')!
+		app.published_ports = [web.str()]
 		said := said_by(fn [mut app] () ! {
 			up_action(mut app, ['alpine', 'a'])!
 		})!
@@ -531,7 +602,7 @@ fn test_a_port_that_is_only_recorded_does_not_escape_the_check() {
 		host.sees_the_program_on(port)!
 		app.state.ports = [port]
 		app.state.save()!
-		app.published_ports = [port]
+		app.published_ports = [port.str().str()]
 		message := failure_of(fn [mut app] () ! {
 			up_action(mut app, ['alpine', 'a'])!
 		})
@@ -559,22 +630,25 @@ fn test_a_port_that_is_only_recorded_is_checked_for_a_container_that_runs() {
 fn test_a_port_lost_during_the_pull_stops_up_before_the_creation() {
 	with_host([], fn (host Host, mut app App) ! {
 		os.write_file(os.join_path(host.root, 'interlude'), 'broken 127.0.0.1:${web}')!
-		app.published_ports = [web]
+		app.published_ports = [web.str()]
 		message := failure_of(fn [mut app] () ! {
 			up_action(mut app, ['alpine', 'a'])!
 		})
 		assert message.contains('read from master failed'), message
 		assert !os.exists(os.join_path(host.root, 'containers', 'drc-a'))
+		// It only fails once, since nothing else can be picked.
+		requests := os.read_lines(os.join_path(host.root, 'requests'))!
+		assert requests.filter(it == 'cancel 127.0.0.1:${web}').len == 1, requests.str()
 	})!
 }
 
 fn test_a_selected_container_publishes_ports_too() {
 	with_host([], fn (host Host, mut app App) ! {
-		app.published_ports = [web]
+		app.published_ports = [web.str()]
 		up_action(mut app, ['alpine', 'a'])!
 		mut other := new_app('myhost')!
 		other.selection = Selection{'drc-b', container_variable}
-		other.published_ports = [database]
+		other.published_ports = [database.str()]
 		up_action(mut other, ['alpine'])!
 		assert host.open() == both(web, database)
 		assert state.load('myhost')!.container == 'drc-a'
@@ -629,7 +703,7 @@ fn test_a_port_that_a_tunnel_of_an_older_drc_carries_is_reachable() {
 		// That drc only forwarded the ports of the last `up`.
 		host.runs('drc-a', web)!
 		host.runs('drc-b', database)!
-		app.published_ports = [database]
+		app.published_ports = [database.str()]
 		up_action(mut app, ['alpine', 'b'])!
 		failures := app.sync_ports(client_of(app), [database])!
 		assert failures.map(it.container) == ['drc-a']
@@ -670,7 +744,7 @@ fn test_a_port_in_use_here_does_not_let_a_stopped_container_start() {
 	with_host([], fn (host Host, mut app App) ! {
 		port, mut listener := taken(.ip, '127.0.0.1')!
 		host.has('drc-a', 'exited', port)!
-		app.published_ports = [port]
+		app.published_ports = [port.str()]
 		message := failure_of(fn [mut app] () ! {
 			up_action(mut app, ['alpine', 'a'])!
 		})
@@ -694,8 +768,8 @@ fn test_a_port_that_cannot_be_opened_does_not_stop_the_other_commands() {
 			app.connect()!
 		})!
 		listener.close()!
-		assert said.contains('port ${port} of drc-a is not reachable here'), said
-		assert said.contains('port ${port} of drc-c is not reachable here'), said
+		assert said.contains('localhost:${port} does not lead to drc-a'), said
+		assert said.contains('localhost:${port} does not lead to drc-c'), said
 		assert host.open() == both(web)
 		assert !state.load('myhost')!.ports_pending
 	})!
@@ -725,7 +799,7 @@ fn test_a_command_says_what_its_own_container_misses() {
 			assert app.announce_ports(client_of(app), 'drc-b', [web]) == []
 		})!
 		listener.close()!
-		assert own.contains('port ${port} of drc-a is not reachable here'), own
+		assert own.contains('localhost:${port} does not lead to drc-a'), own
 		assert other == '', other
 
 		// The list of the containers fails.
@@ -737,9 +811,22 @@ fn test_a_command_says_what_its_own_container_misses() {
 	})!
 }
 
+fn test_a_creation_without_identifier_is_said_to_be_there() {
+	for reply in ['', 'OK', '{}'] {
+		with_host([], fn [reply] (host Host, mut app App) ! {
+			os.write_file(os.join_path(host.root, 'created'), reply)!
+			message := failure_of(fn [mut app] () ! {
+				up_action(mut app, ['alpine', 'a'])!
+			})
+			assert message.contains('creating drc-a: the engine gave no identifier'), message
+			assert message.contains('the container may exist'), message
+		})!
+	}
+}
+
 fn test_a_container_that_did_not_start_is_said_to_be_there() {
 	with_host([], fn (host Host, mut app App) ! {
-		os.write_file(os.join_path(host.root, 'does-not-start'), '')!
+		host.fails_to_start('no such runtime')!
 		message := failure_of(fn [mut app] () ! {
 			up_action(mut app, ['alpine', 'a'])!
 		})
@@ -937,7 +1024,7 @@ fn test_a_port_in_use_here_does_not_prevent_the_others() {
 fn test_what_an_interrupted_drc_left_is_repaired() {
 	// Recorded, but closed or never opened.
 	with_host([web], fn (host Host, mut app App) ! {
-		app.published_ports = [web]
+		app.published_ports = [web.str()]
 		up_action(mut app, ['alpine', 'a'])!
 		assert host.open() == both(web)
 	})!
@@ -1030,7 +1117,7 @@ fn test_up_reserves_its_ports_after_the_other_drc() {
 		turn := app.state.acquire('myhost')!
 		waiter := spawn fn () ! {
 			mut late := new_app('myhost')!
-			late.reserve_ports(client_of(late), 'drc-a', [web])!
+			late.reserve_ports(client_of(late), 'drc-a', [engine.Port{web, web}])!
 		}()
 		time.sleep(100 * time.millisecond)
 		assert host.was_asked_nothing()
@@ -1048,7 +1135,7 @@ fn test_up_notices_a_container_that_started_during_the_wait() {
 		turn := app.state.acquire('myhost')!
 		waiter := spawn fn () string {
 			mut late := new_app('myhost') or { return err.msg() }
-			late.reserve_ports(client_of(late), 'drc-a', [web]) or { return err.msg() }
+			late.reserve_ports(client_of(late), 'drc-a', [engine.Port{web, web}]) or { return err.msg() }
 			return ''
 		}()
 		time.sleep(100 * time.millisecond)
@@ -1108,13 +1195,360 @@ fn test_ports_are_not_recorded_for_a_tunnel_that_is_closed() {
 }
 
 fn test_only_ports_that_exist_are_accepted() {
-	assert check_ports([8080, 5432, 8080])! == [8080, 5432]
-	for port in [0, -1, 65536] {
-		message := failure_of(fn [port] () ! {
-			check_ports([port])!
+	assert parse_ports(['8080', '5432', '8080', '8081:80', ':80', ':81'])! == [
+		engine.Port{8080, 8080},
+		engine.Port{5432, 5432},
+		engine.Port{8081, 80},
+		engine.Port{0, 80},
+		engine.Port{0, 81},
+	]
+	for value in ['', ':', '0', '-1', '65536', '8080:', '0:80', ':0', '8081:65536', 'http', '80x',
+		'127.0.0.1:8080:80', '8080/udp', ' 80', '99999999999'] {
+		message := failure_of(fn [value] () ! {
+			parse_ports([value])!
 		})
-		assert message.contains('between 1 and 65535'), port.str()
+		assert message.contains('not `${value}`'), message
 	}
+	message := failure_of(fn () ! {
+		parse_ports(['8080', '8080:80'])!
+	})
+	assert message.contains('for two ports'), message
+}
+
+fn test_an_existing_container_must_lead_to_the_port_asked_for() {
+	with_host([], fn (host Host, mut app App) ! {
+		host.publishes('drc-a', 'running', '${second_web}:8080')!
+		for value, expected in {
+			'${web}:8080':      'publishes its port 8080 on ${second_web}, not on ${web}'
+			'${second_web}:80': 'does not publish its port 80'
+			':80':              'does not publish its port 80'
+		} {
+			app.published_ports = [value]
+			message := failure_of(fn [mut app] () ! {
+				up_action(mut app, ['alpine', 'a'])!
+			})
+			assert message.contains(expected), message
+		}
+	})!
+}
+
+fn test_a_port_that_is_already_forwarded_is_preferred() {
+	with_host([second_web], fn (host Host, mut app App) ! {
+		// The first one by a program of this machine, the second one by drc.
+		mut program := net.listen_tcp(.ip, '127.0.0.1:${web}')!
+		mut forward := net.listen_tcp(.ip, '127.0.0.1:${second_web}')!
+		published := [engine.Port{web, 80}, engine.Port{second_web, 80}]
+		found := app.existing_ports('drc-a', [engine.Port{0, 80}], published)!
+		program.close()!
+		forward.close()!
+		assert found == published[1..]
+	})!
+}
+
+fn test_the_same_up_finds_both_ports_again() {
+	for values in [['${web}:80', ':80'], [':80', '${web}:80']] {
+		with_host([], fn [values] (host Host, mut app App) ! {
+			asked := parse_ports(values)!
+			published := [engine.Port{web, 80}, engine.Port{second_web, 80}]
+			assert app.existing_ports('drc-a', asked, published)! == published
+			// Even when it cannot be opened: `up` then says so.
+			mut listener := net.listen_tcp(.ip, '127.0.0.1:${second_web}')!
+			found := app.existing_ports('drc-a', asked, published)!
+			listener.close()!
+			assert found == published
+			// One port that leads there is enough.
+			assert app.existing_ports('drc-a', asked, published[..1])! == published[..1]
+		})!
+	}
+}
+
+fn test_a_port_leads_to_another_one_of_the_container() {
+	with_host([], fn (host Host, mut app App) ! {
+		app.published_ports = ['${web}:80']
+		up_action(mut app, ['alpine', 'a'])!
+		app.published_ports = ['${second_web}:80']
+		up_action(mut app, ['alpine', 'b'])!
+		assert host.open() == both(web, second_web)
+		client := client_of(app)
+		assert client.container_creation('drc-a')!.ports == [engine.Port{web, 80}]
+		assert client.container_creation('drc-b')!.ports == [engine.Port{second_web, 80}]
+	})!
+}
+
+fn test_a_container_that_has_the_port_elsewhere_is_not_to_be_removed() {
+	published := [engine.Port{8081, 8080}, engine.Port{8082, 8080}]
+	elsewhere := refusal('myhost', 'drc-a', engine.Port{8080, 8080}, published)
+	assert elsewhere.contains('publishes its port 8080 on 8081, 8082, not on 8080: use that one'), elsewhere
+
+	missing := refusal('myhost', 'drc-a', engine.Port{0, 9090}, published)
+	assert missing.contains('does not publish its port 9090 on a fixed port of 127.0.0.1, which only a new container can'), missing
+}
+
+fn test_drc_picks_a_free_port_and_keeps_it() {
+	with_host([], fn (host Host, mut app App) ! {
+		app.published_ports = [':80', database.str()]
+		printed := printed_by(fn [mut app] () ! {
+			up_action(mut app, ['alpine', 'a'])!
+		})!
+		client := client_of(app)
+		ports := client.container_creation('drc-a')!.ports
+		assert ports.len == 2
+		assert engine.Port{database, database} in ports
+		picked := ports.filter(it.container == 80)[0].host
+		assert host.open() == both(picked, database)
+		assert printed.contains('port 80 of drc-a is ${picked} on localhost here'), printed
+
+		// Not picked again, neither for this container nor for another one.
+		app.published_ports = [':80']
+		again := printed_by(fn [mut app] () ! {
+			up_action(mut app, ['alpine', 'a'])!
+		})!
+		assert again.contains('port 80 of drc-a is ${picked} on localhost here'), again
+		up_action(mut app, ['alpine', 'b'])!
+		assert client.container_creation('drc-a')!.ports == ports
+		assert client.container_creation('drc-b')!.ports[0].host !in [0, picked]
+		assert state.load('myhost')!.ports.len == 3
+	})!
+}
+
+fn test_the_ports_that_drc_picked_are_said() {
+	ports := [engine.Port{40000, 80}, engine.Port{5432, 5432}]
+	asked := [engine.Port{0, 80}, engine.Port{5432, 5432}]
+	assert picked_lines('drc-a', asked, ports) == ['port 80 of drc-a is 40000 on localhost here']
+	// The user knows about the one asked for by its number.
+	both_asked := [engine.Port{8081, 80}, engine.Port{0, 80}]
+	found := [engine.Port{8081, 80}, engine.Port{40000, 80}]
+	assert picked_lines('drc-a', both_asked, found) == ['port 80 of drc-a is 40000 on localhost here']
+	// Unless it is the only one that leads there.
+	assert picked_lines('drc-a', both_asked, found[..1]) == ['port 80 of drc-a is 8081 on localhost here']
+}
+
+fn test_an_existing_container_whose_port_is_taken_here_can_be_removed() {
+	with_host([], fn (host Host, mut app App) ! {
+		mut listener := net.listen_tcp(.ip, '127.0.0.1:${web}')!
+		host.refuses(both(web))!
+		host.publishes('drc-a', 'exited', '${web}:80')!
+		app.published_ports = [':80']
+		taken_here := failure_of(fn [mut app] () ! {
+			up_action(mut app, ['alpine', 'a'])!
+		})
+		listener.close()!
+		assert taken_here.contains('port ${web} is already in use on this machine'), taken_here
+		assert taken_here.contains('`drc --host myhost rm drc-a`'), taken_here
+
+		// It would not help here.
+		host.refuses(['broken 127.0.0.1:${web}'])!
+		other := failure_of(fn [mut app] () ! {
+			up_action(mut app, ['alpine', 'a'])!
+		})
+		assert other.contains('read from master failed'), other
+		assert !other.contains('rm drc-a'), other
+	})!
+}
+
+fn test_the_ports_already_used_are_not_picked() {
+	with_host([spare], fn (host Host, mut app App) ! {
+		host.has('drc-a', 'exited', web)!
+		host.runs('drc-b', database)!
+		first_free := fn (excluded []int) !int {
+			for port in [web, database, spare, 40001, 40002, 40003] {
+				if port !in excluded {
+					return port
+				}
+			}
+			return error('none')
+		}
+		// Neither those of the containers, even stopped, nor the one still open
+		// here, nor the one asked for, nor the one picked just before.
+		asked := [engine.Port{0, 80}, engine.Port{40001, 81}, engine.Port{0, 82}]
+		assert app.pick_ports(client_of(app), asked, first_free)! == [
+			engine.Port{40002, 80},
+			engine.Port{40001, 81},
+			engine.Port{40003, 82},
+		]
+	})!
+}
+
+fn test_any_port_that_works_will_do_when_drc_picks() {
+	for busy, usable in {
+		web:        second_web
+		second_web: web
+	} {
+		with_host([], fn [busy, usable] (host Host, mut app App) ! {
+			mut listener := net.listen_tcp(.ip, '127.0.0.1:${busy}')!
+			host.refuses(both(busy))!
+			host.publishes('drc-a', 'exited', '${web}:80', '${second_web}:80')!
+			app.published_ports = [':80']
+			up_action(mut app, ['alpine', 'a'])!
+			listener.close()!
+			assert host.open() == both(usable)
+		})!
+	}
+}
+
+fn test_another_port_is_picked_when_the_host_uses_the_first_one() {
+	with_host([], fn (host Host, mut app App) ! {
+		// Engines usually name the port, which is not one that was asked for.
+		host.fails_to_start('Bind for 127.0.0.1:20000 failed: port is already allocated',
+			'Address already in use')!
+		app.published_ports = [':80']
+		up_action(mut app, ['alpine', 'a'])!
+		ports := client_of(app).container_creation('drc-a')!.ports
+		assert host.open() == both(ports[0].host)
+		assert state.load('myhost')!.ports == [ports[0].host]
+		// A different one each time, or the host would refuse it again.
+		mut tried := []string{}
+		for request in os.read_lines(os.join_path(host.root, 'requests'))! {
+			if request.starts_with('forward 127.0.0.1:') && request !in tried {
+				tried << request
+			}
+		}
+		assert tried.len == 3, tried.str()
+	})!
+}
+
+fn test_another_port_is_picked_when_the_first_one_is_taken_during_the_pull() {
+	with_host([], fn (host Host, mut app App) ! {
+		os.write_file(os.join_path(host.root, 'interlude'), 'takes them')!
+		app.published_ports = [':80']
+		up_action(mut app, ['alpine', 'a'])!
+		ports := client_of(app).container_creation('drc-a')!.ports
+		taken_since := os.read_lines(os.join_path(host.root, 'busy'))!
+		assert taken_since.len == 2
+		assert host.open() == both(ports[0].host)
+		assert host.open() != taken_since
+	})!
+}
+
+fn test_a_port_taken_on_the_host_leaves_no_container() {
+	for value, times in {
+		'${web}:80': 1
+		':80':       3
+	} {
+		with_host([], fn [value, times] (host Host, mut app App) ! {
+			host.fails_to_start(...['port is already allocated'].repeat(times))!
+			app.published_ports = [value]
+			message := failure_of(fn [mut app] () ! {
+				up_action(mut app, ['alpine', 'a'])!
+			})
+			assert message.contains('already in use on myhost'), message
+			assert os.ls(os.join_path(host.root, 'containers'))! == []
+			assert host.open() == []
+		})!
+	}
+}
+
+fn test_no_other_port_is_picked_for_one_that_was_asked_for() {
+	with_host([], fn (host Host, mut app App) ! {
+		reason := 'Bind for 127.0.0.1:${web} failed: port is already allocated'
+		host.fails_to_start(reason, reason, reason)!
+		app.published_ports = ['${web}:5432', ':80']
+		message := failure_of(fn [mut app] () ! {
+			up_action(mut app, ['alpine', 'a'])!
+		})
+		assert message.contains('already in use on myhost'), message
+		assert message.contains('`--publish :5432` lets drc pick'), message
+		assert os.read_lines(os.join_path(host.root, 'failures'))!.len == 2
+	})!
+}
+
+fn test_a_new_container_is_told_that_another_port_can_be_picked() {
+	with_host([], fn (host Host, mut app App) ! {
+		host.runs('drc-b', web)!
+		mut listener := net.listen_tcp(.ip, '127.0.0.1:${database}')!
+		host.refuses(both(database))!
+		mut messages := []string{}
+		for port in [web, database] {
+			app.published_ports = ['${port}:80']
+			messages << failure_of(fn [mut app] () ! {
+				up_action(mut app, ['alpine', 'a'])!
+			})
+		}
+		listener.close()!
+		assert messages[0].contains('already published by drc-b (`--publish :80` lets'), messages[0]
+		assert messages[1].contains('already in use on this machine'), messages[1]
+		assert messages[1].contains('(`--publish :80` lets'), messages[1]
+		// Not when the tests run as root, nor when a program has it.
+		if !tunnel.is_free(81) && !tunnel.is_open(81) && !tunnel.is_answered(81) {
+			host.refuses(both(81))!
+			app.published_ports = ['81:80']
+			privileged := failure_of(fn [mut app] () ! {
+				up_action(mut app, ['alpine', 'a'])!
+			})
+			assert privileged.contains('more privileges'), privileged
+			assert privileged.contains('(`--publish :80` lets'), privileged
+			app.published_ports = ['${database}:80']
+		}
+		// Not for a reason that another number would not change.
+		host.refuses(['broken 127.0.0.1:${database}'])!
+		other := failure_of(fn [mut app] () ! {
+			up_action(mut app, ['alpine', 'a'])!
+		})
+		assert other.contains('read from master failed') && !other.contains('--publish'), other
+	})!
+}
+
+fn test_only_a_new_container_is_removed_when_it_cannot_start() {
+	// It existed.
+	with_host([], fn (host Host, mut app App) ! {
+		host.publishes('drc-a', 'exited', '${web}:80')!
+		host.fails_to_start('port is already allocated')!
+		app.published_ports = [':80']
+		message := failure_of(fn [mut app] () ! {
+			up_action(mut app, ['alpine', 'a'])!
+		})
+		assert message.contains('already in use on myhost'), message
+		assert message.contains('`drc --host myhost rm drc-a`'), message
+		assert os.exists(os.join_path(host.root, 'containers', 'drc-a'))
+		// Nor by `enter`, which says as much.
+		host.fails_to_start('port is already allocated')!
+		app.state.container = 'drc-a'
+		entered := failure_of(fn [mut app] () ! {
+			enter_action(mut app, [])!
+		})
+		assert entered == message
+	})!
+	// Another drc created one under the same name meanwhile.
+	with_host([], fn (host Host, mut app App) ! {
+		host.fails_to_start('Replaced: port is already allocated')!
+		app.published_ports = ['${web}:80']
+		message := failure_of(fn [mut app] () ! {
+			up_action(mut app, ['alpine', 'a'])!
+		})
+		assert message.contains('already in use on myhost'), message
+		assert os.exists(os.join_path(host.root, 'containers', 'drc-a'))
+	})!
+	// Even before the start.
+	with_host([], fn (host Host, mut app App) ! {
+		os.write_file(os.join_path(host.root, 'replace-it'), '')!
+		message := failure_of(fn [mut app] () ! {
+			up_action(mut app, ['alpine', 'a'])!
+		})
+		assert message.contains('removed by someone else'), message
+		assert !message.contains('drc --host myhost rm'), message
+		assert os.read_file(os.join_path(host.root, 'containers', 'drc-a'))!.starts_with('created')
+	})!
+	// Another drc started it meanwhile.
+	with_host([], fn (host Host, mut app App) ! {
+		host.fails_to_start('Another drc was faster: port is already allocated')!
+		app.published_ports = ['${web}:80']
+		message := failure_of(fn [mut app] () ! {
+			up_action(mut app, ['alpine', 'a'])!
+		})
+		assert message.contains('cannot remove a running container'), message
+		assert message.contains('unless another drc uses it, `drc --host myhost rm drc-a`'), message
+		assert os.exists(os.join_path(host.root, 'containers', 'drc-a'))
+	})!
+	// The ports have nothing to do with it.
+	with_host([], fn (host Host, mut app App) ! {
+		host.fails_to_start('no such runtime', 'asked again')!
+		app.published_ports = [':80']
+		message := failure_of(fn [mut app] () ! {
+			up_action(mut app, ['alpine', 'a'])!
+		})
+		assert message.contains('no such runtime') && !message.contains('in use'), message
+		assert os.exists(os.join_path(host.root, 'containers', 'drc-a'))
+	})!
 }
 
 fn test_status_names_the_image_that_up_expects() {
@@ -1126,24 +1560,24 @@ fn test_status_names_the_image_that_up_expects() {
 
 fn test_status_tells_the_ports_that_answer_from_the_others() {
 	containers := [
-		Published{'drc-a', 'alpine', [8080, 8081]},
-		Published{'drc-c', 'alpine', [5432]},
+		Published{'drc-a', 'alpine', [engine.Port{8080, 8080}, engine.Port{8081, 80}]},
+		Published{'drc-c', 'alpine', [engine.Port{5433, 5432}]},
 	]
 	lines := published_lines('myhost', containers, [8080, 8081, 9090])
 	assert lines.len == 3
-	assert lines[0] == '8080, 8081 by drc-a, reachable on localhost here'
-	assert lines[1].starts_with('5432 by drc-c, not reachable here: `drc --host myhost --container drc-c up docker.io/library/alpine`')
+	assert lines[0] == '8080, 8081 -> 80 by drc-a, reachable on localhost here'
+	assert lines[1].starts_with('5433 -> 5432 by drc-c, not reachable here: `drc --host myhost --container drc-c up docker.io/library/alpine`')
 	assert lines[2] == '9090 by no container that runs, but open here: an `up` is still at work, or the next one will close it or say why it cannot'
 	assert published_lines('myhost', containers[..1], [8080, 8081]).len == 1
 }
 
 fn test_a_suggested_command_holds_nothing_that_a_shell_would_run() {
 	for image in ['alpine;id', 'alpine`id`', 'alpine\nid', r'alpine$(id)', 'alpine id', ''] {
-		lines := published_lines('myhost', [Published{'drc-a', image, [web]}], [])
+		lines := published_lines('myhost', [Published{'drc-a', image, [engine.Port{web, web}]}], [])
 		assert lines == ['${web} by drc-a, not reachable here']
 	}
 	image := 'ghcr.io/Some_one/a-b:1.0@sha256:0a'
-	lines := published_lines('myhost', [Published{'drc-a', image, [web]}], [])
+	lines := published_lines('myhost', [Published{'drc-a', image, [engine.Port{web, web}]}], [])
 	assert lines[0].contains(' up ${image}`'), lines[0]
 }
 

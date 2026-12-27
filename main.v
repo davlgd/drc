@@ -17,7 +17,9 @@ fn main() {
 	check_global_flags(os.args[1..]) or { fail(err) }
 	check_verb(os.args[1..]) or { fail(err) }
 	drc.setup()
-	drc.parse(os.args)
+	mut line := [os.args[0]]
+	line << spelled_out(os.args[1..])
+	drc.parse(line)
 }
 
 // drc_command builds the command tree. It is separated from `main` so the
@@ -96,10 +98,10 @@ what to fix.'
 		}
 	}
 	up.add_flag(Flag{
-		flag:        .int_array
+		flag:        .string_array
 		name:        'publish'
 		abbrev:      'p'
-		description: 'Publish a container port, forwarded here (repeatable)'
+		description: 'Forward a container port here: 8080, 8081:8080 or :8080 (repeatable)'
 	})
 
 	drc.add_commands([

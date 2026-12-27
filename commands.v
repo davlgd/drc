@@ -22,7 +22,7 @@ fn up_action(mut app App, args []string) !int {
 		name = container_name(image)!
 	}
 
-	ports := check_ports(app.published_ports)!
+	asked := parse_ports(app.published_ports)!
 
 	mut client := app.connect()!
 	// Recorded as soon as the host has proved reachable, not at the end: a
@@ -30,7 +30,7 @@ fn up_action(mut app App, args []string) !int {
 	// which host was being worked on.
 	app.remember_host()!
 
-	own := app.start(mut client, name, image, ports) or {
+	own, promised := app.start(mut client, name, image, asked) or {
 		// Nothing uses the ports reserved for it. Why it failed matters more
 		// than a failure here, which is only said.
 		app.announce_ports(client, name, [])
@@ -46,7 +46,8 @@ fn up_action(mut app App, args []string) !int {
 	}
 
 	// The ports asked for are part of what `up` promises.
-	unreachable := app.announce_ports(client, name, own).filter(it in ports)
+	silent := app.announce_ports(client, name, host_ports(own))
+	unreachable := promised.filter(it.host in silent)
 	if unreachable.len > 0 {
 		// Without the list, the error is only less precise: `up` fails anyway.
 		containers := client.list_containers(name_prefix) or { [] }
@@ -57,39 +58,101 @@ fn up_action(mut app App, args []string) !int {
 	}
 
 	println('${name} (${image}) ready on ${app.host}')
+	for line in picked_lines(name, asked, promised) {
+		println(line)
+	}
 	return 0
 }
 
 // start runs a container, creating it if needed, and returns the ports it
-// publishes.
+// publishes, then those among them that were asked for.
 //
 // One that already exists is reused, but only if it came from the image being
 // asked for. Otherwise `drc up debian build` would report a Debian and hand back
 // the Alpine created earlier under the same name. The same goes for its ports.
-fn (mut a App) start(mut client engine.Client, name string, image string, ports []int) ![]int {
+fn (mut a App) start(mut client engine.Client, name string, image string, asked []engine.Port) !([]engine.Port, []engine.Port) {
 	existing := client.container_creation(name)!
 	if existing.image == '' {
-		a.reserve_ports(client, name, ports)!
-		client.ensure_image(image)!
-		// Another drc may have closed them during a long pull.
-		a.reserve_ports(client, name, ports)!
-		client.create_container(name, image, keep_alive[..], ports)!
-		client.start_container(name) or {
-			return error('${err.msg()} (${name} was created but may not be running: ${removal(a.host, name)} removes it, to try again with something else)')
-		}
-		return ports
+		ports := a.create(mut client, name, image, asked)!
+		return ports, ports
 	}
 	// Another client may have used a short name, which Docker keeps.
 	if with_registry(existing.image) !in [image, '${image}:latest'] {
 		return error('${name} already exists, from ${existing.image}: remove it with ${removal(a.host, name)} or pick another name')
 	}
-	missing := ports.filter(it !in existing.ports)
-	if missing.len > 0 {
-		return error('${name} already exists and does not publish ${join_ports(missing)}, which only a new container can: remove it with ${removal(a.host, name)} or pick another name')
+	ports := a.existing_ports(name, asked, existing.ports)!
+	a.reserve_ports(client, name, ports) or {
+		if ports.any(it.host !in a.state.ports && (tunnel.is_open(it.host) || tunnel.is_answered(it.host))) {
+			return error('${err.msg()} (free that port here, or remove the container and what it holds with ${removal(a.host, name)})')
+		}
+		return err
 	}
-	a.reserve_ports(client, name, ports)!
-	client.start_container(name)!
-	return existing.ports
+	a.restart(client, name)!
+	return existing.ports, ports
+}
+
+// restart starts a container that exists, unless it runs already. The user may not
+// have chosen its ports, and cannot change them.
+fn (a &App) restart(client &engine.Client, name string) ! {
+	client.start_container(name, name) or {
+		if engine.is_port_taken(err) {
+			return error('${a.start_failure(err).msg()} (free that port on ${a.host}, or remove the container and what it holds with ${removal(a.host, name)})')
+		}
+		return err
+	}
+}
+
+// start_failure makes clear on which machine a port is in use, for an error that
+// is_port_taken recognises.
+fn (a &App) start_failure(err IError) IError {
+	return error('a port is already in use on ${a.host}: ${err.msg()}')
+}
+
+// create creates a container and starts it.
+//
+// Only the engine knows whether a port is free on the host, and it only says so
+// when the container starts. A container that cannot is removed, since its ports
+// can no longer change, and drc tries others if it had picked them.
+fn (mut a App) create(mut client engine.Client, name string, image string, asked []engine.Port) ![]engine.Port {
+	mut attempts := if asked.any(it.host == 0) { 3 } else { 1 }
+	for {
+		attempts--
+		mut ports := a.reserve_ports(client, name, asked) or { return with_way_out(err, asked) }
+		client.ensure_image(image)!
+		// Another drc may have closed them during a long pull. One that drc had picked
+		// and that was taken since is picked again; one that was asked for fails again.
+		ports = a.reserve_ports(client, name, ports) or {
+			if ports == asked {
+				return with_way_out(err, asked)
+			}
+			a.reserve_ports(client, name, asked) or { return with_way_out(err, asked) }
+		}
+		id := client.create_container(name, image, keep_alive[..], ports)!
+		// By its identifier: another client may have replaced it under the same name.
+		client.start_container(id, name) or {
+			if engine.is_not_found(err) {
+				return error('${name} was removed by someone else before it could start: run the same command again')
+			}
+			if !engine.is_port_taken(err) {
+				return error('${err.msg()} (${name} was created but may not be running: ${removal(a.host, name)} removes it, to try again with something else)')
+			}
+			taken := engine.taken_port(err)
+			failure := with_way_out(PortConflict{
+				port:   taken
+				reason: a.start_failure(err).msg()
+			}, asked)
+			client.discard_container(id) or {
+				return error('${failure.msg()}, and ${err.msg()} (${name} may still exist: unless another drc uses it, ${removal(a.host, name)} removes it)')
+			}
+			// Another number for the others would not help one that was asked for.
+			if attempts > 0 && (taken == 0 || !asked.any(it.host == taken)) {
+				continue
+			}
+			return failure
+		}
+		return ports
+	}
+	return []
 }
 
 // announce_ports updates the ports after a change to a container that has the
@@ -203,14 +266,14 @@ fn enter_action(mut app App, _args []string) !int {
 	// Make sure the container is running before handing over to ssh, which
 	// would otherwise report the engine's error instead of drc's.
 	mut client := app.connect()!
-	client.start_container(container)!
+	app.restart(client, container)!
 	// One that was stopped had its ports closed.
 	creation := client.container_creation(container) or {
 		// The shell does not need them, so this is not a reason to refuse it.
 		eprintln('drc: the ports of ${container} could not be read, so they may not be reachable here: ${err.msg()}')
 		engine.Creation{}
 	}
-	app.announce_ports(client, container, creation.ports)
+	app.announce_ports(client, container, host_ports(creation.ports))
 
 	// Which shell to run is decided here, over the API, rather than with a
 	// `sh -c 'exec bash || exec sh'` on the far side. ssh flattens its
@@ -313,7 +376,7 @@ fn remove_action(mut app App, args []string) !int {
 	}
 
 	// First, since the container is gone whatever happens next.
-	app.announce_ports(client, name, creation.ports)
+	app.announce_ports(client, name, host_ports(creation.ports))
 
 	app.forget_container(name) or {
 		return error('${name} was removed, but is still recorded as the session: ${err.msg()}')
