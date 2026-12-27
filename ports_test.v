@@ -186,6 +186,7 @@ fn answer(root string, request string) (int, string) {
 		return 201, '{}'
 	}
 	if path.starts_with('/images/') {
+		os.write_file(os.join_path(root, 'image-wanted'), '') or {}
 		// Another drc acts during the pull.
 		interlude := os.join_path(root, 'interlude')
 		if os.exists(interlude) {
@@ -313,6 +314,7 @@ fn test_a_port_that_is_taken_stops_up_before_anything_is_created() {
 		})
 		listener.close()!
 		assert message.contains('${port} is already in use on this machine'), message
+		assert !os.exists(os.join_path(host.root, 'image-wanted'))
 		assert app.state.container == ''
 		assert !os.exists(os.join_path(host.root, 'containers', 'drc-b'))
 		// Neither the one that could be opened, nor the other half of the port.
