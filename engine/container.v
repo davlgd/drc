@@ -100,9 +100,10 @@ pub fn (c &Client) create_container(name string, reference string, cmd []string,
 	) or {
 		return error('creating ${name}: ${err.msg()}')
 	}
-	created := json2.decode[CreatedBody](response.body.bytestr())!
+	// A reply that cannot be read gives no identifier either.
+	created := json2.decode[CreatedBody](response.body.bytestr()) or { CreatedBody{} }
 	if created.id == '' {
-		return error('creating ${name}: the engine gave no identifier')
+		return error('creating ${name}: the engine gave no identifier, so the container may exist without having been started')
 	}
 	return created.id
 }

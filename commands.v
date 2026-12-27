@@ -102,12 +102,10 @@ fn (a &App) restart(client &engine.Client, name string) ! {
 	}
 }
 
-// start_failure makes clear on which machine a port is in use.
+// start_failure makes clear on which machine a port is in use, for an error that
+// is_port_taken recognises.
 fn (a &App) start_failure(err IError) IError {
-	if engine.is_port_taken(err) {
-		return error('a port is already in use on ${a.host}: ${err.msg()}')
-	}
-	return err
+	return error('a port is already in use on ${a.host}: ${err.msg()}')
 }
 
 // create creates a container and starts it.

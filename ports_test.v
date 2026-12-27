@@ -228,7 +228,9 @@ fn answer(root string, request string) (int, string) {
 			}
 		}
 		os.write_file(os.join_path(directory, path.all_after('name=')), 'created ${ports.join(' ')}') or {}
-		return 201, '{"Id":"id-of-${path.all_after('name=')}"}'
+		return 201, os.read_file(os.join_path(root, 'created')) or {
+			'{"Id":"id-of-${path.all_after('name=')}"}'
+		}
 	}
 	if path.starts_with('/images/') {
 		os.write_file(os.join_path(root, 'image-wanted'), '') or {}
@@ -801,6 +803,18 @@ fn test_a_command_says_what_its_own_container_misses() {
 	})!
 }
 
+fn test_a_creation_without_identifier_is_said_to_be_there() {
+	for reply in ['', 'OK', '{}'] {
+		with_host([], fn [reply] (host Host, mut app App) ! {
+			os.write_file(os.join_path(host.root, 'created'), reply)!
+			message := failure_of(fn [mut app] () ! {
+				up_action(mut app, ['alpine', 'a'])!
+			})
+			assert message.contains('creating drc-a: the engine gave no identifier'), message
+		})!
+	}
+}
+
 fn test_a_container_that_did_not_start_is_said_to_be_there() {
 	with_host([], fn (host Host, mut app App) ! {
 		host.fails_to_start('no such runtime')!
@@ -1206,6 +1220,19 @@ fn test_an_existing_container_must_lead_to_the_port_asked_for() {
 			})
 			assert message.contains(expected), message
 		}
+	})!
+}
+
+fn test_a_port_that_is_already_forwarded_is_preferred() {
+	with_host([second_web], fn (host Host, mut app App) ! {
+		// The first one by a program of this machine, the second one by drc.
+		mut program := net.listen_tcp(.ip, '127.0.0.1:${web}')!
+		mut forward := net.listen_tcp(.ip, '127.0.0.1:${second_web}')!
+		published := [engine.Port{web, 80}, engine.Port{second_web, 80}]
+		found := app.existing_ports('drc-a', [engine.Port{0, 80}], published)!
+		program.close()!
+		forward.close()!
+		assert found == published[1..]
 	})!
 }
 
