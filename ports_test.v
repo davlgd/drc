@@ -1027,6 +1027,23 @@ fn test_up_reserves_its_ports_after_the_other_drc() {
 	})!
 }
 
+fn test_up_notices_a_container_that_started_during_the_wait() {
+	with_host([], fn (host Host, mut app App) ! {
+		turn := app.state.acquire('myhost')!
+		waiter := spawn fn () string {
+			mut late := new_app('myhost') or { return err.msg() }
+			late.reserve_ports(client_of(late), 'drc-a', [web]) or { return err.msg() }
+			return ''
+		}()
+		time.sleep(100 * time.millisecond)
+		host.runs('drc-b', web)!
+		turn.release()
+		message := waiter.wait()
+		assert message.contains('port ${web} is already published by drc-b'), message
+		assert host.open() == []
+	})!
+}
+
 fn test_the_ports_of_a_new_tunnel_are_opened_after_the_other_drc() {
 	with_host([], fn (host Host, mut app App) ! {
 		host.runs('drc-a', web)!

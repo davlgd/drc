@@ -202,17 +202,18 @@ fn (mut a App) reserve_ports(client &engine.Client, name string, ports []int) ! 
 	if ports.len == 0 {
 		return
 	}
+
+	turn := a.state.acquire(a.host)!
+	defer {
+		turn.release()
+	}
+	// Listed once the lock is held: a container may have started during the wait.
 	for container in a.published_containers(client)! {
 		for port in container.ports {
 			if port in ports && container.name != name {
 				return error('port ${port} is already published by ${container.name}')
 			}
 		}
-	}
-
-	turn := a.state.acquire(a.host)!
-	defer {
-		turn.release()
 	}
 	a.reload()!
 	tunnel.check_control(a.host, a.state.local_socket()) or {

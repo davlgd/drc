@@ -48,6 +48,7 @@ fn up_action(mut app App, args []string) !int {
 	// The ports asked for are part of what `up` promises.
 	unreachable := app.announce_ports(client, name, own).filter(it in ports)
 	if unreachable.len > 0 {
+		// Without the list, the error is only less precise: `up` fails anyway.
 		containers := client.list_containers(name_prefix) or { [] }
 		if containers.any(it.name == name && !it.is_running) {
 			return error('${name} stopped as soon as it was started, so nothing it publishes is reachable')
