@@ -135,13 +135,14 @@ fn (mut u Unpacker) write(data []u8) !int {
 fn (mut u Unpacker) unpack() ! {
 	if u.missing > 0 {
 		u.read_extension()!
-		// V's reader does not know these kinds, and would take their content
-		// for the header of an entry.
-		if u.extension in [pax_header, gnu_long_link] {
+		if u.extension in own_kinds {
 			return
 		}
 	} else if u.extractor.remaining == 0 {
 		u.check_header()!
+		if u.block[ustar.typeflag_offset] in own_kinds {
+			return
+		}
 	}
 
 	result := u.untar.read_single_block(u.block)!
@@ -156,6 +157,10 @@ const pax_header = u8(`x`)
 const pax_global_header = u8(`g`)
 const gnu_long_name = u8(`L`)
 const gnu_long_link = u8(`K`)
+
+// own_kinds are the headers that V's reader never sees, nor their content. Depending
+// on its version, it reads them too or takes their content for the header of an entry.
+const own_kinds = [pax_header, gnu_long_link]!
 
 // check_header looks for what V's reader does not handle. It ignores a size
 // that does not fit the field of the header, which is the case above 8 GB: it
