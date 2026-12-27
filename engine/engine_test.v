@@ -103,6 +103,8 @@ fn test_the_ports_a_container_was_created_with_are_read_back() {
 		"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":"8080"}],
 		"80/tcp":[{"HostIp":"0.0.0.0","HostPort":"80"}],
 		"53/udp":[{"HostIp":"127.0.0.1","HostPort":"53"}],
+		"70/tcp":[{"HostIp":"127.0.0.1","HostPort":"8000-8010"}],
+		"71/tcp":[{"HostIp":"127.0.0.1","HostPort":"99999"}],
 		"90/tcp":[{"HostIp":"127.0.0.1","HostPort":""}]}}}')!
 	assert creation.image == 'alpine'
 	assert creation.ports == [8080]

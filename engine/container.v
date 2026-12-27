@@ -151,7 +151,14 @@ fn decode_creation(body string) !Creation {
 	mut ports := []int{}
 	for key, bindings in inspected.host_config.port_bindings {
 		if key.ends_with('/tcp') {
-			ports << bindings.filter(it.host_ip == loopback && it.host_port.int() > 0).map(it.host_port.int())
+			for binding in bindings.filter(it.host_ip == loopback) {
+				port := binding.host_port.int()
+				// Docker keeps a range such as `8000-8010` as it was asked for, which
+				// does not say which port it took.
+				if port > 0 && port <= 65535 && port.str() == binding.host_port {
+					ports << port
+				}
+			}
 		}
 	}
 	return Creation{

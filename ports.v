@@ -129,11 +129,15 @@ fn (mut a App) change_ports(client &engine.Client, own []int) ![]PortFailure {
 }
 
 fn (mut a App) open_port(port int) ! {
-	if port !in a.state.ports {
+	// An interrupted drc may have recorded it without opening it.
+	if port !in a.state.ports || !tunnel.is_open(port) {
 		if tunnel.is_answered(port) {
+			if port in a.state.ports {
+				a.close_port(port)!
+			}
 			return error('port ${port} is already in use on this machine')
 		}
-		mut ports := a.state.ports.clone()
+		mut ports := a.state.ports.filter(it != port)
 		ports << port
 		a.record_ports(ports)!
 	}
@@ -158,8 +162,7 @@ fn (mut a App) reserve_ports(client &engine.Client, name string, ports []int) ! 
 	if ports.len == 0 {
 		return
 	}
-	containers := published_containers(client)!
-	for container in containers {
+	for container in published_containers(client)! {
 		for port in container.ports {
 			if port in ports && container.name != name {
 				return error('port ${port} is already published by ${container.name}')
@@ -179,13 +182,7 @@ fn (mut a App) reserve_ports(client &engine.Client, name string, ports []int) ! 
 		}
 		return err
 	}
-	running := all_ports(containers)
 	for port in ports {
-		if port in a.state.ports && port !in running {
-			// An interrupted drc may have recorded it without opening it. Closed
-			// first, so that open_port checks it like a new one.
-			a.close_port(port)!
-		}
 		a.open_port(port)!
 	}
 }

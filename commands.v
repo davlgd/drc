@@ -294,7 +294,12 @@ fn remove_action(mut app App, args []string) !int {
 
 	mut client := app.connect()!
 	ports := client.container_creation(name)!.ports
-	client.remove_container(name)!
+	client.remove_container(name) or {
+		// It may be gone already, with its ports still open here. Why the removal
+		// failed matters more than a failure here.
+		app.sync_ports(client, []) or {}
+		return err
+	}
 
 	// First, since the container is gone whatever happens next.
 	app.announce_ports(client, name, ports)
