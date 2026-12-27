@@ -72,17 +72,17 @@ fn (mut a App) start(mut client engine.Client, name string, image string, ports 
 		a.reserve_ports(client, name, ports)!
 		client.create_container(name, image, keep_alive[..], ports)!
 		client.start_container(name) or {
-			return error('${err.msg()} (${name} was created but may not be running: `drc rm ${name}` removes it, to try again with something else)')
+			return error('${err.msg()} (${name} was created but may not be running: ${removal(a.host, name)} removes it, to try again with something else)')
 		}
 		return ports
 	}
 	// Another client may have used a short name, which Docker keeps.
 	if with_registry(existing.image) !in [image, '${image}:latest'] {
-		return error('${name} already exists, from ${existing.image}: remove it with `drc rm ${name}` or pick another name')
+		return error('${name} already exists, from ${existing.image}: remove it with ${removal(a.host, name)} or pick another name')
 	}
 	missing := ports.filter(it !in existing.ports)
 	if missing.len > 0 {
-		return error('${name} already exists and does not publish ${join_ports(missing)}, which only a new container can: remove it with `drc rm ${name}` or pick another name')
+		return error('${name} already exists and does not publish ${join_ports(missing)}, which only a new container can: remove it with ${removal(a.host, name)} or pick another name')
 	}
 	a.reserve_ports(client, name, ports)!
 	client.start_container(name)!
@@ -270,7 +270,7 @@ fn status_action(mut app App, _args []string) !int {
 	// depend on a tunnel, and this command never opens one.
 	if !tunnel.alive(app.state.local_socket(), app.state.pid) {
 		println('tunnel     closed')
-		println('engine     not reached — run `drc up <distro>` or `drc doctor`')
+		println('engine     not reached — run `drc --host ${app.host} up <distro>` or `drc --host ${app.host} doctor`')
 		return 0
 	}
 	println('tunnel     ${app.state.local_socket()} -> ${app.state.socket} (ssh pid ${app.state.pid})')
@@ -278,7 +278,7 @@ fn status_action(mut app App, _args []string) !int {
 	mut client := engine.new(app.state.local_socket())
 	engine_version := client.version() or {
 		println('engine     unreachable — ${err.msg()}')
-		println('           run `drc doctor` for the details')
+		println('           run `drc --host ${app.host} doctor` for the details')
 		return 0
 	}
 	println('engine     ${engine_name(app.state.socket)} ${engine_version}')

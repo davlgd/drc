@@ -16,10 +16,11 @@ fn test_a_lock_is_held_until_it_is_released() {
 
 	notices := chan bool{cap: 10}
 	mut message := ''
-	record.acquire_within(50 * time.millisecond, 300 * time.millisecond, fn [notices] () {
+	record.acquire_within('myhost', 50 * time.millisecond, 300 * time.millisecond, fn [notices] () {
 		notices <- true
 	}) or { message = err.msg() }
 	assert message.contains('still opening the tunnel or changing its ports'), message
+	assert message.contains('drc --host myhost down'), message
 	assert notices.len == 1
 
 	taken := chan bool{cap: 1}
@@ -56,7 +57,7 @@ fn test_a_child_process_does_not_keep_the_lock() {
 		child.close()
 	}
 	first.release()
-	second := record.acquire_within(time.second, 500 * time.millisecond, fn () {})!
+	second := record.acquire_within('myhost', time.second, 500 * time.millisecond, fn () {})!
 	assert child.is_alive()
 	second.release()
 }

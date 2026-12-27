@@ -221,7 +221,7 @@ fn (a &App) target_container() !string {
 		return a.selection.name
 	}
 	if a.state.container == '' {
-		return error('no session container on ${a.host}: run `drc up <distro>` first')
+		return error('no session container on ${a.host}: run `drc --host ${a.host} up <distro>` first')
 	}
 	// The state file is editable by hand, so what comes out of it is checked
 	// like anything else: `rm` force-deletes what this returns.
@@ -330,6 +330,12 @@ fn container_name(reference string) !string {
 	return managed_name(name) or {
 		error('cannot derive a container name from `${reference}`: pass one, as in `drc up ${reference} <name>`')
 	}
+}
+
+// removal is the command that a message gives to remove a container. It names the host,
+// since another one may be remembered, with a container of the same name.
+fn removal(host string, name string) string {
+	return '`drc --host ${host} rm ${name}`'
 }
 
 // managed_name turns a user-supplied container name into one drc manages.

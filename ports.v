@@ -52,13 +52,13 @@ struct Published {
 }
 
 // published_containers lists the containers of drc that publish ports now.
-fn published_containers(client &engine.Client) ![]Published {
+fn (a &App) published_containers(client &engine.Client) ![]Published {
 	mut containers := []Published{}
 	for container in client.list_containers(name_prefix)!.filter(it.is_running) {
 		// One removed since then has no ports either.
 		creation := client.container_creation(container.name) or {
 			// Going on without it would close its ports.
-			return error('reading the ports of ${container.name}: ${err.msg()} (if it is damaged, remove it with `drc rm ${container.name}`)')
+			return error('reading the ports of ${container.name}: ${err.msg()} (if it is damaged, remove it with ${removal(a.host, container.name)})')
 		}
 		if creation.ports.len > 0 {
 			containers << Published{container.name, creation.image, creation.ports}
@@ -87,7 +87,7 @@ fn (mut a App) sync_ports(client &engine.Client, own []int) ![]PortFailure {
 		return []
 	}
 	if own.len == 0 {
-		wanted := all_ports(published_containers(client)!)
+		wanted := all_ports(a.published_containers(client)!)
 		if a.state.ports.all(it in wanted) {
 			return []
 		}
@@ -107,7 +107,7 @@ fn (mut a App) sync_ports(client &engine.Client, own []int) ![]PortFailure {
 // ones that should be open are asked for again even when they are recorded.
 fn (mut a App) change_ports(client &engine.Client, own []int) ![]PortFailure {
 	a.reload()!
-	containers := published_containers(client)!
+	containers := a.published_containers(client)!
 	wanted := all_ports(containers)
 	tunnel.check_control(a.host, a.state.local_socket()) or {
 		// Opened by an older drc, which asked for the recorded ports from the start.
@@ -193,7 +193,7 @@ fn (mut a App) reserve_ports(client &engine.Client, name string, ports []int) ! 
 	if ports.len == 0 {
 		return
 	}
-	for container in published_containers(client)! {
+	for container in a.published_containers(client)! {
 		for port in container.ports {
 			if port in ports && container.name != name {
 				return error('port ${port} is already published by ${container.name}')
@@ -234,7 +234,7 @@ fn (a &App) port_report(client &engine.Client) ![]string {
 	// A port is recorded before it is opened, so an interrupted drc may have left
 	// one that nothing listens on.
 	forwarded := a.state.ports.filter(tunnel.is_open(it))
-	return published_lines(a.host, published_containers(client)!, forwarded)
+	return published_lines(a.host, a.published_containers(client)!, forwarded)
 }
 
 // published_lines tells which ports answer on this machine.

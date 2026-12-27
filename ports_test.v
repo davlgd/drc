@@ -337,6 +337,7 @@ fn test_a_container_does_not_get_ports_after_its_creation() {
 			up_action(mut app, ['alpine', 'a'])!
 		})
 		assert message.contains('does not publish ${web}'), message
+		assert message.contains('drc --host myhost rm drc-a'), message
 	})!
 }
 
@@ -423,7 +424,7 @@ fn test_the_ports_of_a_tunnel_opened_by_an_older_drc_are_kept() {
 		message := failure_of(fn [mut app] () ! {
 			up_action(mut app, ['alpine', 'b'])!
 		})
-		assert message.contains('drc down'), message
+		assert message.contains('drc --host myhost down'), message
 		assert state.load('myhost')!.ports == [web]
 	})!
 }
@@ -593,7 +594,7 @@ fn test_a_port_that_a_tunnel_of_an_older_drc_carries_is_reachable() {
 		up_action(mut app, ['alpine', 'b'])!
 		failures := app.sync_ports(client_of(app), [database])!
 		assert failures.map(it.container) == ['drc-a']
-		assert failures[0].msg().contains('drc down'), failures[0].msg()
+		assert failures[0].msg().contains('drc --host myhost down'), failures[0].msg()
 
 		os.rm(os.join_path(host.root, 'containers', 'drc-b'))!
 		assert app.sync_ports(client_of(app), [database])!.map(it.port) == [database, web]
@@ -609,6 +610,7 @@ fn test_a_damaged_container_is_named() {
 			app.sync_ports(client_of(app), [web])!
 		})
 		assert message.contains('reading the ports of drc-broken'), message
+		assert message.contains('drc --host myhost rm drc-broken'), message
 		// It may still use it.
 		assert state.load('myhost')!.ports == [web]
 	})!
@@ -674,7 +676,7 @@ fn test_a_container_that_did_not_start_is_said_to_be_there() {
 		assert message.contains('no such runtime'), message
 		// The engine may have started it before its answer was lost.
 		assert message.contains('may not be running'), message
-		assert message.contains('drc rm drc-a'), message
+		assert message.contains('drc --host myhost rm drc-a'), message
 	})!
 }
 
@@ -726,6 +728,8 @@ fn test_a_container_made_with_a_short_image_name_is_the_same() {
 				up_action(mut app, ['alpine', 'a'])!
 			})
 			assert message.contains('already exists, from ${image}'), message
+			// Another host may be the one of the next command.
+			assert message.contains('drc --host myhost rm drc-a'), message
 		}
 
 		// To the engine, this is no alias of Arch Linux.
@@ -737,7 +741,7 @@ fn test_a_container_made_with_a_short_image_name_is_the_same() {
 		up_action(mut app, ['docker.io/library/arch', 'a'])!
 		// So `status` spells it out.
 		host.runs('drc-a', web)!
-		assert published_lines('myhost', published_containers(client_of(app))!, [])[0].contains(' up docker.io/library/arch`')
+		assert published_lines('myhost', app.published_containers(client_of(app))!, [])[0].contains(' up docker.io/library/arch`')
 	})!
 }
 
@@ -947,7 +951,7 @@ fn test_only_ports_that_exist_are_accepted() {
 fn test_status_names_the_image_that_up_expects() {
 	with_host([], fn (host Host, mut app App) ! {
 		host.runs('drc-a', web)!
-		assert published_containers(client_of(app))!.map(it.image) == ['docker.io/library/alpine']
+		assert app.published_containers(client_of(app))!.map(it.image) == ['docker.io/library/alpine']
 	})!
 }
 

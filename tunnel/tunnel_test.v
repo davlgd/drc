@@ -134,7 +134,7 @@ fn test_only_an_address_that_cannot_be_used_is_done_without() {
 fn test_a_tunnel_without_a_control_socket_says_what_to_do() {
 	mut message := ''
 	forward('myhost', '/nonexistent/myhost.sock', 8080) or { message = err.msg() }
-	assert message.contains('drc down'), message
+	assert message.contains('drc --host myhost down'), message
 }
 
 fn test_closing_a_tunnel_of_this_very_drc_does_not_wait_for_nothing() {

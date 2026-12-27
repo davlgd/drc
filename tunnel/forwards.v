@@ -110,7 +110,7 @@ pub fn cancel(host string, local_socket string, port int) ! {
 // check_control fails when the tunnel does not take requests.
 pub fn check_control(host string, local_socket string) ! {
 	if !os.exists(control_socket(local_socket)) {
-		return error('the tunnel to ${host} is closed, or was opened by an older drc: run `drc down`, and the next command opens a new one with the published ports')
+		return error('the tunnel to ${host} is closed, or was opened by an older drc: run `drc --host ${host} down`, and the next command opens a new one with the published ports')
 	}
 }
 
