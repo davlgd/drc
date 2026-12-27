@@ -25,7 +25,7 @@ Only use a host your owner gave you for this. Give drc its own state instead of 
 
 ```bash
 export DRC_HOST=<ssh-host>
-export DRC_HOME=$(mktemp -d /tmp/drc.XXXXXX)    # short: a socket path is limited to 104 characters
+export DRC_HOME=$(mktemp -d /tmp/drc.XXXXXX)    # short: the path of a socket is limited to 87 characters
 export DRC_CONTAINER=<unique-name>
 HOME=$DRC_HOME ./drc up alpine
 HOME=$DRC_HOME ./drc x cat /etc/alpine-release </dev/null

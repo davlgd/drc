@@ -2,6 +2,7 @@ module tunnel
 
 import net.unix
 import os
+import time
 
 // probe_with runs the probe here instead of on a remote host. The rootful path
 // is replaced, since this machine may well run Docker.
@@ -75,5 +76,144 @@ fn test_the_probe_leaves_the_input_alone_and_the_host_out_of_the_options() {
 	command := probe_command('/usr/bin/ssh', '-oProxyCommand=true')
 	options := command[1..command.index('--')]
 	assert '-n' in options
+	assert options[options.index('-S') + 1] == 'none'
 	assert command[options.len + 2..] == ['-oProxyCommand=true', socket_probe]
+}
+
+fn test_the_tunnel_is_recognised_by_what_opens_it() {
+	// `down` finds a lost tunnel by its command line.
+	arguments := tunnel_arguments('myhost', '/tmp/myhost.sock:/run/docker.sock', '/tmp/myhost.ctl',
+		'/tmp/log')
+	options := arguments[..arguments.index('--')]
+	assert options[options.index('-S') + 1] == '/tmp/myhost.ctl'
+	assert '-M' in options
+	// Otherwise, ssh may leave for the background under another pid.
+	assert 'ControlPersist=no' in options
+	line := '/usr/bin/ssh ' + arguments.join(' ')
+	assert is_our_tunnel(line, 'myhost', '/tmp/myhost.sock')
+	assert !is_our_tunnel(line, 'other', '/tmp/myhost.sock')
+	assert !is_our_tunnel(line, 'myhost', '/tmp/other.sock')
+	assert !is_our_tunnel(request_command('/usr/bin/ssh', 'forward', 'myhost', '/tmp/myhost.ctl',
+		'127.0.0.1', 8080).join(' '), 'myhost', '/tmp/myhost.sock')
+}
+
+fn test_a_request_ignores_the_configuration_of_the_user() {
+	// `cancel` would otherwise close the forwards found in it.
+	command := request_command('/usr/bin/ssh', 'cancel', '-oProxyCommand=true', '/tmp/myhost.ctl',
+		'127.0.0.1', 8080)
+	options := command[1..command.index('--')]
+	assert options[options.index('-F') + 1] == '/dev/null'
+	// The fake ssh of the other tests does not look at it.
+	assert options[options.index('-S') + 1] == '/tmp/myhost.ctl'
+	assert options[options.index('-L') + 1] == '127.0.0.1:8080:127.0.0.1:8080'
+	assert command[options.len + 2..] == ['-oProxyCommand=true']
+}
+
+fn test_a_path_too_long_for_the_control_socket_is_refused() {
+	// ssh would open the tunnel without it, after a long wait.
+	longest := '/' + 'a'.repeat(81) + '.sock'
+	assert longest.len == 87
+	check_path(longest)!
+	// What ssh binds while it creates the control socket.
+	assert control_socket(longest).len + control_suffix < max_socket_path
+	mut message := ''
+	open('myhost', 'a' + longest, '/run/docker.sock') or { message = err.msg() }
+	assert message.contains('at most 87'), message
+}
+
+fn test_only_an_address_that_cannot_be_used_is_done_without() {
+	check_bind(0, '127.0.0.1', 80)!
+	check_bind(C.EADDRNOTAVAIL, '[::1]', 80)!
+	mut message := ''
+	check_bind(C.EADDRINUSE, '127.0.0.1', 80) or { message = err.msg() }
+	assert message.contains('already in use'), message
+	check_bind(C.EACCES, '127.0.0.1', 80) or { message = err.msg() }
+	assert message.contains('more privileges'), message
+}
+
+fn test_a_tunnel_without_a_control_socket_says_what_to_do() {
+	mut message := ''
+	forward('myhost', '/nonexistent/myhost.sock', 8080) or { message = err.msg() }
+	assert message.contains('drc --host myhost down'), message
+}
+
+fn test_closing_a_tunnel_of_this_very_drc_does_not_wait_for_nothing() {
+	mut child := os.new_process(os.find_abs_path_of_executable('sleep')!)
+	child.set_args(['30'])
+	child.use_stdio_ctl = true
+	child.run()
+	watch := time.new_stopwatch()
+	close(child.pid)
+	assert watch.elapsed() < exit_timeout / 2
+	assert !process_exists(child.pid)
+}
+
+fn test_closing_a_tunnel_of_another_drc_that_still_runs_does_not_wait_for_nothing() {
+	ready := os.join_path(os.temp_dir(), 'drc${os.getpid()}-child')
+	mut parent := os.new_process(os.find_abs_path_of_executable('sh')!)
+	// The program that replaces the shell never reads the status of its child.
+	parent.set_args(['-c', 'sleep 30 & echo $! > "$1.new"; mv "$1.new" "$1"; exec sleep 30', 'sh',
+		ready])
+	parent.use_stdio_ctl = true
+	parent.run()
+	defer {
+		parent.signal_kill()
+		parent.wait()
+		parent.close()
+	}
+	mut watch := time.new_stopwatch()
+	for !os.exists(ready) && watch.elapsed() < 10 * time.second {
+		time.sleep(5 * time.millisecond)
+	}
+	child := os.read_file(ready)!.trim_space().int()
+	os.rm(ready)!
+	watch.restart()
+	close(child)
+	assert watch.elapsed() < exit_timeout / 2
+	assert !process_exists(child) || is_zombie(child)
+}
+
+fn test_a_recorded_pid_that_another_program_has_is_left_alone() {
+	mut child := os.new_process(os.find_abs_path_of_executable('sleep')!)
+	child.set_args(['30'])
+	child.use_stdio_ctl = true
+	child.run()
+	// What a state file names after a reboot.
+	assert close_all('myhost', '/tmp/myhost.sock', child.pid) == 0
+	assert process_exists(child.pid) && !is_zombie(child.pid)
+	child.signal_kill()
+	child.wait()
+	child.close()
+}
+
+// shell_with runs a shell that handles SIGTERM as told, and never ends by itself.
+fn shell_with(handler string) !&os.Process {
+	ready := os.join_path(os.temp_dir(), 'drc${os.getpid()}-ready')
+	mut child := os.new_process(os.find_abs_path_of_executable('sh')!)
+	child.set_args(['-c', 'trap "${handler}" TERM; : > "$1"; while :; do sleep 0.1; done', 'sh',
+		ready])
+	child.use_stdio_ctl = true
+	child.run()
+	watch := time.new_stopwatch()
+	for !os.exists(ready) && watch.elapsed() < 10 * time.second {
+		time.sleep(5 * time.millisecond)
+	}
+	os.rm(ready)!
+	return child
+}
+
+fn test_a_tunnel_that_does_not_stop_when_asked_is_killed() {
+	child := shell_with('')!
+	close(child.pid)
+	assert !process_exists(child.pid)
+}
+
+fn test_another_program_that_took_the_pid_is_not_killed() {
+	// The same pid, with another program once SIGTERM is received.
+	mut child := shell_with('exec sleep 30')!
+	close(child.pid)
+	assert process_exists(child.pid) && !is_zombie(child.pid)
+	child.signal_kill()
+	child.wait()
+	child.close()
 }

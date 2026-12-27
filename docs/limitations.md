@@ -20,7 +20,13 @@ What drc does not do, and what is known to be imperfect. Everything here has bee
   The writer in `ustar/` is correct: archives it produces are read without complaint by GNU tar, bsdtar, Python's `tarfile` and Go's `archive/tar`.
 - **`cp` out of a container takes a backslash in a name for a directory separator.** V's path functions turn it into a slash. A file named `a\b` lands in `a/b`, and replaces a file already there.
 - **A wedged engine hangs the command.** drc sets no time limit, because it cannot tell a wedged engine from a slow one. `drc down` is the way out.
-- **The published-port set belongs to `up`.** Forwards are arguments to `ssh`, so changing them reopens the tunnel, which interrupts the commands that other clients are running on the host. There is no command to add a port to a running session, and `--publish` is refused with a selected container.
+- **The published ports of a container are set when it is created**, by the engine. `up --publish` refuses a container that exists without them, and there is no command to add one.
+- **Ports are only looked at by `up`, `rm`, `enter`, and whatever opens the tunnel.** When someone else stops a container, the next of these commands closes its ports here. When someone else starts one, its ports are only opened by a command on a container that publishes ports, by one that finds a port to close, or with the next tunnel. `status` says which ones answer here.
+- **The host decides which ports open here.** Whoever can create a container named `drc-…` on it can make a free port of your machine lead to that container, even if you never used `--publish`. Keep this in mind on a host whose engine you share.
+- **Two tunnels to the same host compete for its ports.** drc keeps one per ssh alias and per home directory. With two aliases of one machine, or two accounts or `HOME` that use the same host, the first tunnel to open takes the ports of all the containers, and the other reports them as in use. `drc down` where the first one was opened frees them.
+- **A port that your ssh configuration forwards for the host cannot be published too.** drc reports it as in use, since the `LocalForward` of the configuration takes it first.
+- **The path of `~/.drc/<host>.sock` is limited to 87 characters**, because ssh needs some more for its control socket. Use a shorter host alias when drc refuses it.
+- **drc opens its own ssh connection**, and does not go through one that your configuration keeps open with `ControlMaster`, except for `enter`. ssh therefore has to connect without asking anything, even while such a connection exists. If your configuration has a `LocalForward` for the host, the tunnel cannot open while another ssh session holds that port: close the session, or use a host alias without the `LocalForward`.
 
 ## Not limitations, but worth knowing
 

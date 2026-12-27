@@ -27,6 +27,10 @@ const poll_interval = 50 * time.millisecond
 // than refused, which would bind a socket nobody can find.
 const max_socket_path = 104
 
+// control_suffix is what ssh adds to the path of its control socket while it
+// creates it: a dot and 16 random characters.
+const control_suffix = 17
+
 // socket_probe prints the first engine socket of the host it runs on.
 //
 // The candidates are tried in order of least privilege: a rootless socket
@@ -68,9 +72,11 @@ pub fn discover_socket(host string) !string {
 //
 // No local shell is involved: the probe reaches ssh as one argument, and the
 // remote shell is the only one that evaluates it. `-n` keeps ssh from
-// consuming the input meant for the command that follows.
+// consuming the input meant for the command that follows. `-S none` sets aside a
+// connection kept open by ControlMaster: the tunnel does not use it either, and
+// succeeding here only thanks to it would hide why the tunnel then fails.
 fn probe_command(ssh string, host string) []string {
-	return [ssh, '-n', '--', host, socket_probe]
+	return [ssh, '-n', '-S', 'none', '--', host, socket_probe]
 }
 
 // found_socket extracts the answer of the probe from what ssh printed.
@@ -89,17 +95,19 @@ fn found_socket(output string) ?string {
 
 // open forwards local_socket to remote_socket on host and returns the pid of
 // the ssh process holding it. The process outlives the caller so that later
-// invocations reuse the same connection.
-pub fn open(host string, local_socket string, remote_socket string, ports []int) !int {
-	if local_socket.len >= max_socket_path {
-		return error('the socket path for this host is ${local_socket.len} characters, over the ${max_socket_path} a Unix socket allows: use a shorter host alias')
-	}
+// invocations reuse the same connection. It also listens on a control socket,
+// through which `forward` and `cancel` change the ports it forwards.
+pub fn open(host string, local_socket string, remote_socket string) !int {
+	check_path(local_socket)!
+	control := control_socket(local_socket)
 	// ssh refuses to bind a path that already exists, and a leftover from a
 	// killed tunnel is exactly what we are replacing.
-	if os.exists(local_socket) {
-		os.rm(local_socket) or { return error('clearing ${local_socket}: ${err.msg()}') }
+	for path in [local_socket, control] {
+		if os.exists(path) {
+			os.rm(path) or { return error('clearing ${path}: ${err.msg()}') }
+		}
 	}
-	forward := '${local_socket}:${remote_socket}'
+	engine_forward := '${local_socket}:${remote_socket}'
 
 	// `-E` sends ssh's own diagnostics to a file. Without it, its first log
 	// line would go to a pipe drc no longer reads, and ssh would die of
@@ -107,16 +115,8 @@ pub fn open(host string, local_socket string, remote_socket string, ports []int)
 	log := '${local_socket}.log'
 	os.rm(log) or {}
 
-	mut ssh_arguments := ['-N', '-o', 'ExitOnForwardFailure=yes', '-E', log, '-L', forward]
-	// A published port is bound to the host's loopback only, so it needs a
-	// forward of its own to be reachable from here.
-	for port in ports {
-		ssh_arguments << ['-L', '${port}:127.0.0.1:${port}']
-	}
-	ssh_arguments << ['--', host]
-
 	mut process := os.new_process(ssh_path()!)
-	process.set_args(ssh_arguments)
+	process.set_args(tunnel_arguments(host, engine_forward, control, log))
 	// ssh cannot prompt for anything once drc has exited, so its input is
 	// tied off.
 	process.set_stdin_path(null_device)
@@ -130,7 +130,7 @@ pub fn open(host string, local_socket string, remote_socket string, ports []int)
 	process.use_stdio_ctl = true
 	process.run()
 
-	if !wait_ready(local_socket, mut process) {
+	if !wait_ready(local_socket, control, mut process) {
 		process.signal_kill()
 		complaint := os.read_file(log) or { '' }
 		os.rm(log) or {}
@@ -139,7 +139,7 @@ pub fn open(host string, local_socket string, remote_socket string, ports []int)
 		} else {
 			complaint.trim_space()
 		}
-		return error('ssh did not forward ${forward}: ${reason}')
+		return error('ssh did not forward ${engine_forward}: ${reason}')
 	}
 	os.rm(log) or {}
 	// ssh creates the socket with the process umask; the directory is already
@@ -171,10 +171,31 @@ pub fn close(pid int) {
 	}
 }
 
-fn wait_ready(local_socket string, mut process os.Process) bool {
-	deadline := time.now().add(ready_timeout)
-	for time.now() < deadline {
-		if reachable(local_socket) {
+// check_path refuses a path that leaves no room for the control socket, whose name
+// is one character shorter.
+fn check_path(local_socket string) ! {
+	longest := max_socket_path - control_suffix
+	if local_socket.len > longest {
+		return error('the path of the socket for this host, ${local_socket}, is too long: ssh needs it to take at most ${longest} characters, so use a shorter host alias')
+	}
+}
+
+// tunnel_arguments are those of the ssh process that holds the tunnel.
+//
+// The control options override those of the user, who may keep connections open
+// for other uses: with ControlPersist, ssh would leave for the background under
+// another pid than the one drc records.
+fn tunnel_arguments(host string, engine_forward string, control string, log string) []string {
+	return ['-N', '-M', '-S', control, '-o', 'ControlPersist=no', '-o', 'ExitOnForwardFailure=yes',
+		'-E', log, '-L', engine_forward, '--', host]
+}
+
+// wait_ready waits for both sockets. ssh creates the control one last, and gives
+// it its name once it listens.
+fn wait_ready(local_socket string, control string, mut process os.Process) bool {
+	watch := time.new_stopwatch()
+	for watch.elapsed() < ready_timeout {
+		if os.exists(control) && reachable(local_socket) {
 			return true
 		}
 		// No point waiting out the timeout for a process that has already

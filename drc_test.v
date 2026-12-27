@@ -359,26 +359,6 @@ fn test_a_value_that_v_would_cut_is_refused() {
 	}
 }
 
-fn test_ports_are_not_published_with_a_selected_container() {
-	mut app := App{
-		host:            'myhost'
-		selection:       Selection{'drc-gnu', container_variable}
-		published_ports: [8080]
-	}
-	mut message := ''
-	up_action(mut app, ['alpine']) or { message = err.msg() }
-	assert message.contains('--publish') && message.contains('DRC_CONTAINER'), message
-}
-
-fn test_a_selected_container_never_replaces_the_tunnel() {
-	session := Selection{}
-	assert session.changes_ports([], [8080])!
-	assert session.changes_ports([8080], [])!
-	assert !session.changes_ports([8080], [8080])!
-	selected := Selection{'drc-gnu', container_variable}
-	assert !selected.changes_ports([], [8080])!
-}
-
 fn test_the_flag_is_refused_where_it_would_have_no_effect() {
 	for verb in ['down', 'doctor'] {
 		mut message := ''
@@ -442,10 +422,10 @@ fn test_a_change_keeps_what_another_drc_recorded_meanwhile() {
 	with_home('reload', fn () ! {
 		changes := {
 			'tunnel':    fn (mut app App) ! {
+				record('myhost', 41, [8080])!
 				app.record_tunnel(42, '/run/docker.sock')!
-			}
-			'ports':     fn (mut app App) ! {
-				app.reopen_with_ports([8080])!
+				// ssh does not forward any port yet.
+				assert state.load('myhost')!.ports == []
 			}
 			'down':      fn (mut app App) ! {
 				app.state.pid = 42
@@ -480,7 +460,7 @@ fn test_down_writes_nothing_without_a_tunnel() {
 fn test_down_only_forgets_the_tunnel_it_closed() {
 	with_home('down', fn () ! {
 		mut app := new_app('myhost')!
-		record('myhost', 42, [])!
+		record('myhost', 42, [8080])!
 		// Held by another drc, which may be stuck: `down` does not wait for it.
 		turn := app.state.acquire('myhost')!
 		defer {
@@ -490,17 +470,15 @@ fn test_down_only_forgets_the_tunnel_it_closed() {
 		assert state.load('myhost')!.pid == 42
 		app.forget_tunnel(42)!
 		assert state.load('myhost')!.pid == 0
+		assert state.load('myhost')!.ports == []
 	})!
 }
 
 fn test_a_change_waits_for_the_drc_that_opens_the_tunnel() {
 	with_home('turns', fn () ! {
 		changes := {
-			'ports':     fn (mut app App) ! {
-				app.reopen_with_ports([8080])!
-			}
 			'session':   fn (mut app App) ! {
-				app.move_session('drc-a', [])!
+				app.move_session('drc-a')!
 			}
 			'container': fn (mut app App) ! {
 				app.forget_container('drc-old')!
@@ -529,7 +507,7 @@ fn test_a_change_waits_for_the_drc_that_opens_the_tunnel() {
 fn test_a_removed_container_is_no_longer_the_session() {
 	with_home('removed', fn () ! {
 		mut app := new_app('myhost')!
-		app.move_session('drc-a', [])!
+		app.move_session('drc-a')!
 		app.forget_container('drc-b')!
 		assert state.load('myhost')!.container == 'drc-a'
 		app.forget_container('drc-a')!
@@ -549,63 +527,22 @@ fn test_only_a_selected_container_leaves_the_session_and_the_host_alone() {
 		selected.selection = app.selection
 		selected.remember_host()!
 		assert state.current_host() == 'first'
-		assert selected.move_session('drc-gnu', [])! == ''
+		assert selected.move_session('drc-gnu')! == ''
 		assert state.load('second')!.container == ''
 
 		mut session := new_app('second')!
 		session.remember_host()!
 		assert state.current_host() == 'second'
-		assert session.move_session('drc-a', [])! == ''
+		assert session.move_session('drc-a')! == ''
 
 		// Another drc changes the record after `session` has read it.
 		mut other := new_app('second')!
 		record('second', 42, [])!
-		assert other.move_session('drc-b', [])! == 'drc-a'
-		assert session.move_session('drc-c', [])! == 'drc-b'
+		assert other.move_session('drc-b')! == 'drc-a'
+		assert session.move_session('drc-c')! == 'drc-b'
 		recorded := state.load('second')!
 		assert recorded.container == 'drc-c'
 		assert recorded.pid == 42
-	})!
-}
-
-fn test_ports_that_another_tunnel_replaced_are_not_announced() {
-	with_home('replaced', fn () ! {
-		mut slow := new_app('myhost')!
-		slow.reopen_with_ports([8080])!
-		record('myhost', 42, [])!
-		mut message := ''
-		slow.move_session('drc-a', [8080]) or { message = err.msg() }
-		assert message.contains('run the same command again'), message
-		recorded := state.load('myhost')!
-		assert recorded.container == ''
-		assert recorded.ports == []
-	})!
-}
-
-fn test_a_tunnel_that_already_has_the_ports_is_kept() {
-	with_home('same', fn () ! {
-		mut late := new_app('myhost')!
-		record('myhost', 42, [8080])!
-		late.reopen_with_ports([8080])!
-		assert state.load('myhost')!.pid == 42
-		late.reopen_with_ports([])!
-		assert state.load('myhost')!.pid == 0
-	})!
-}
-
-fn test_ports_that_prevent_the_tunnel_are_not_kept() {
-	with_home('restore', fn () ! {
-		mut app := new_app('myhost')!
-		app.reopen_with_ports([8080])!
-		app.restore_ports([8080], [5432])!
-		assert state.load('myhost')!.ports == [5432]
-
-		// Another drc has changed them, or opened a tunnel with them.
-		app.restore_ports([8080], [])!
-		assert state.load('myhost')!.ports == [5432]
-		record('myhost', 42, [8080])!
-		app.restore_ports([8080], [])!
-		assert state.load('myhost')!.ports == [8080]
 	})!
 }
 
@@ -617,14 +554,14 @@ fn test_a_selected_up_does_not_wait_for_the_lock() {
 		defer {
 			turn.release()
 		}
-		app.move_session('drc-gnu', [])!
+		app.move_session('drc-gnu')!
 	})!
 }
 
 fn test_a_session_moved_during_the_wait_is_not_forgotten() {
 	with_home('moved', fn () ! {
 		mut app := new_app('myhost')!
-		app.move_session('drc-a', [])!
+		app.move_session('drc-a')!
 		turn := app.state.acquire('myhost')!
 		waiter := spawn fn () ! {
 			mut late := new_app('myhost')!
@@ -643,7 +580,7 @@ fn test_a_session_moved_during_the_wait_is_not_forgotten() {
 fn test_removing_another_container_does_not_wait_for_the_lock() {
 	with_home('removal', fn () ! {
 		mut app := new_app('myhost')!
-		app.move_session('drc-a', [])!
+		app.move_session('drc-a')!
 		turn := app.state.acquire('myhost')!
 		defer {
 			turn.release()

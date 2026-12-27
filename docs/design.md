@@ -34,19 +34,22 @@ The first that exists wins, and the engine it belongs to decides which CLI `ente
 
 ## Published ports
 
-`up --publish 8080` binds the container's port 8080 to `127.0.0.1:8080` on the remote host — never to a public interface — and adds `-L 8080:127.0.0.1:8080` to the tunnel, so the same number answers on your machine.
+`up --publish 8080` binds the container's port 8080 to `127.0.0.1:8080` on the remote host — never to a public interface — and forwards it through the tunnel, so the same number answers on your machine.
 
-The forwards are ssh arguments, which is why changing the set reopens the tunnel, and why the flag belongs to `up`.
+The engine already knows which ports the containers publish, so drc does not keep a list of its own. When it opens the tunnel, and after `up`, `rm` and `enter`, it lists the running `drc-` containers, forwards the ports that are missing here and closes those that no container publishes any more. With a container that has no port and nothing to close, it leaves that to the others, rather than wait for one that has the lock. A port that cannot be opened only concerns its own container: an `up` that asked for it fails, and any other command says so on stderr and goes on. Once the tunnel is open, a command only speaks of the ports of its own container, and of those that no container publishes any more but that it could not close. `status` tells about all of them.
+
+These changes go to the ssh process that is already running, through its control socket (`ssh -O forward` and `ssh -O cancel`), so they interrupt nothing. `up` opens the ports before it creates the container, so one that is taken stops it early. drc asks for `127.0.0.1` and `[::1]` by name, because ssh is otherwise content with one of them when another program holds the other, and `localhost` may mean either. The state records a port before it is opened and until it is closed, so that an interrupted drc leaves none open that the next one cannot close. It also says when a new tunnel does not carry its ports yet: the next command finishes the work.
 
 # State
 
 `~/.drc/` (mode 0700) holds:
 
-- `<host>.json` — the ssh process id, the engine socket path discovered on that host, the session container, and the ports it publishes.
+- `<host>.json` — the ssh process id, the engine socket path discovered on that host, the session container, and the ports that the tunnel forwards.
 - `<host>.sock` — the forwarded socket, mode 0600.
+- `<host>.ctl` — the control socket of the ssh process, mode 0600. It accepts new sessions on the host without authenticating again. That is no more than your ssh key gives, but it lasts as long as the tunnel.
 - `current-host` — the host of the last `up`, unless that one had a selected container and a host was already there, so `ls` works in a shell that never set `DRC_HOST`; delete it to forget.
 
 The session is shared by everything that uses the host, so it is only a default: `--container` and `DRC_CONTAINER` take precedence, and an `up` that uses them does not move it. Several drc may run at once, so they take turns to open the tunnel and to change the record, with a lock on `<host>.json.lock`, and read the record again once they have it. When several start together, the first opens the tunnel and the others use it. They wait for up to a minute, and say so on stderr after two seconds. `down` does not wait, so that it can close a tunnel on which another drc is stuck. It does not end the ssh call that looks for the engine socket: a drc blocked there has to be interrupted.
 
-Deleting the directory costs you nothing: `up` rebuilds everything. Run `drc down` first, though, or the tunnels it recorded become unnameable — `down` sweeps the process table for them, but only while it knows which host to look for.
+Deleting the directory loses nothing that `up` cannot rebuild. Run `drc down` first, though, or the tunnels it recorded become unnameable — `down` sweeps the process table for them, but only while it knows which host to look for. Without the record of a host, the next command that connects to it also closes the tunnel it finds there, since that one still holds the published ports: a command running through it is interrupted.
 

@@ -22,47 +22,91 @@ fn up_action(mut app App, args []string) !int {
 		name = container_name(image)!
 	}
 
-	// The forwards are arguments to ssh, so a change in the published set means a
-	// new tunnel. Recorded before connecting, so the one opened below already
-	// carries them.
-	ports := app.published_ports
-	previous_ports := app.state.ports.clone()
-	changes_ports := app.selection.changes_ports(ports, previous_ports)!
-	if changes_ports {
-		app.reopen_with_ports(ports)!
-	}
+	ports := check_ports(app.published_ports)!
 
-	mut client := app.connect() or {
-		if changes_ports {
-			// Why the connection failed matters more than a failure here.
-			app.restore_ports(ports, previous_ports) or {}
-		}
-		return err
-	}
+	mut client := app.connect()!
 	// Recorded as soon as the host has proved reachable, not at the end: a
 	// failure below would otherwise leave `status` and `doctor` unable to say
 	// which host was being worked on.
 	app.remember_host()!
 
-	// A container that already exists is reused, but only if it came from the
-	// image being asked for. Otherwise `drc up debian build` would report a
-	// Debian and hand back the Alpine created earlier under the same name.
-	existing := client.container_image(name)!
-	if existing == '' {
-		client.ensure_image(image)!
-		client.create_container(name, image, keep_alive[..], ports)!
-	} else if existing != image && existing != '${image}:latest' {
-		return error('${name} already exists, from ${existing}: remove it with `drc rm ${name}` or pick another name')
+	own := app.start(mut client, name, image, ports) or {
+		// Nothing uses the ports reserved for it. Why it failed matters more
+		// than a failure here, which is only said.
+		app.announce_ports(client, name, [])
+		return err
 	}
-	client.start_container(name)!
+	previous := app.move_session(name) or {
+		return error('${name} was started, but could not be recorded as the session, and any port it publishes may not be reachable here: ${err.msg()} (run the same command again)')
+	}
 
-	previous := app.move_session(name, ports)!
-
-	println('${name} (${image}) ready on ${app.host}')
+	// Before anything that fails: the container runs and the session has moved.
 	for note in up_notes(app.selection, name, previous, app.host, resolve_host('')) {
 		eprintln('drc: ${note}')
 	}
+
+	// The ports asked for are part of what `up` promises.
+	unreachable := app.announce_ports(client, name, own).filter(it in ports)
+	if unreachable.len > 0 {
+		// Without the list, the error is only less precise: `up` fails anyway.
+		containers := client.list_containers(name_prefix) or { [] }
+		if containers.any(it.name == name && !it.is_running) {
+			return error('${name} stopped as soon as it was started, so nothing it publishes is reachable')
+		}
+		return error('${name} was started, but not everything it publishes is reachable here: ${join_ports(unreachable)}')
+	}
+
+	println('${name} (${image}) ready on ${app.host}')
 	return 0
+}
+
+// start runs a container, creating it if needed, and returns the ports it
+// publishes.
+//
+// One that already exists is reused, but only if it came from the image being
+// asked for. Otherwise `drc up debian build` would report a Debian and hand back
+// the Alpine created earlier under the same name. The same goes for its ports.
+fn (mut a App) start(mut client engine.Client, name string, image string, ports []int) ![]int {
+	existing := client.container_creation(name)!
+	if existing.image == '' {
+		a.reserve_ports(client, name, ports)!
+		client.ensure_image(image)!
+		// Another drc may have closed them during a long pull.
+		a.reserve_ports(client, name, ports)!
+		client.create_container(name, image, keep_alive[..], ports)!
+		client.start_container(name) or {
+			return error('${err.msg()} (${name} was created but may not be running: ${removal(a.host, name)} removes it, to try again with something else)')
+		}
+		return ports
+	}
+	// Another client may have used a short name, which Docker keeps.
+	if with_registry(existing.image) !in [image, '${image}:latest'] {
+		return error('${name} already exists, from ${existing.image}: remove it with ${removal(a.host, name)} or pick another name')
+	}
+	missing := ports.filter(it !in existing.ports)
+	if missing.len > 0 {
+		return error('${name} already exists and does not publish ${join_ports(missing)}, which only a new container can: remove it with ${removal(a.host, name)} or pick another name')
+	}
+	a.reserve_ports(client, name, ports)!
+	client.start_container(name)!
+	return existing.ports
+}
+
+// announce_ports updates the ports after a change to a container that has the
+// ports `own`, and says on stderr which of them do not answer here. Those of the
+// other containers are left to `status`. It returns the ones that are not known to
+// answer.
+fn (mut a App) announce_ports(client &engine.Client, name string, own []int) []int {
+	failures := a.sync_ports(client, own) or {
+		eprintln('drc: the published ports are not up to date here: ${err.msg()}')
+		return own
+	}
+	for failure in failures.filter(it.concerns(name)) {
+		eprintln('drc: ${failure.msg()}')
+	}
+	// One that failed may still be recorded, when it could not be closed.
+	failed := failures.map(it.port)
+	return own.filter(it in failed || it !in a.state.ports)
 }
 
 // up_notes says where the next commands go when that may surprise: this client,
@@ -160,6 +204,13 @@ fn enter_action(mut app App, _args []string) !int {
 	// would otherwise report the engine's error instead of drc's.
 	mut client := app.connect()!
 	client.start_container(container)!
+	// One that was stopped had its ports closed.
+	creation := client.container_creation(container) or {
+		// The shell does not need them, so this is not a reason to refuse it.
+		eprintln('drc: the ports of ${container} could not be read, so they may not be reachable here: ${err.msg()}')
+		engine.Creation{}
+	}
+	app.announce_ports(client, container, creation.ports)
 
 	// Which shell to run is decided here, over the API, rather than with a
 	// `sh -c 'exec bash || exec sh'` on the far side. ssh flattens its
@@ -217,16 +268,12 @@ fn status_action(mut app App, _args []string) !int {
 	if app.selection.name != '' {
 		println('selected   ${app.selection.name} (${app.selection.origin})')
 	}
-	if app.state.ports.len > 0 {
-		published := app.state.ports.map(it.str()).join(', ')
-		println('published  ${published} — reachable on localhost here')
-	}
 
-	// Everything above is read from disk and always available. Only the two
-	// lines below depend on a tunnel, and this command never opens one.
+	// Everything above is read from disk and always available. The lines below
+	// depend on a tunnel, and this command never opens one.
 	if !tunnel.alive(app.state.local_socket(), app.state.pid) {
 		println('tunnel     closed')
-		println('engine     not reached — run `drc up <distro>` or `drc doctor`')
+		println('engine     not reached — run `drc --host ${app.host} up <distro>` or `drc --host ${app.host} doctor`')
 		return 0
 	}
 	println('tunnel     ${app.state.local_socket()} -> ${app.state.socket} (ssh pid ${app.state.pid})')
@@ -234,10 +281,14 @@ fn status_action(mut app App, _args []string) !int {
 	mut client := engine.new(app.state.local_socket())
 	engine_version := client.version() or {
 		println('engine     unreachable — ${err.msg()}')
-		println('           run `drc doctor` for the details')
+		println('           run `drc --host ${app.host} doctor` for the details')
 		return 0
 	}
 	println('engine     ${engine_name(app.state.socket)} ${engine_version}')
+	// Its ports are no reason to hide the rest, as for the engine above.
+	for line in app.port_report(client) or { ['unknown — ${err.msg()}'] } {
+		println('published  ${line}')
+	}
 	return 0
 }
 
@@ -251,7 +302,18 @@ fn remove_action(mut app App, args []string) !int {
 	}
 
 	mut client := app.connect()!
-	client.remove_container(name)!
+	// Only used to close its ports here, which must not prevent the removal: the
+	// recorded ones that no container publishes are closed without it.
+	creation := client.container_creation(name) or { engine.Creation{} }
+	client.remove_container(name) or {
+		// It may be gone already, with its ports still open here. Why the removal
+		// failed matters more than a failure here, which is only said.
+		app.announce_ports(client, name, [])
+		return err
+	}
+
+	// First, since the container is gone whatever happens next.
+	app.announce_ports(client, name, creation.ports)
 
 	app.forget_container(name) or {
 		return error('${name} was removed, but is still recorded as the session: ${err.msg()}')
@@ -291,12 +353,12 @@ fn doctor_action(mut app App, _args []string) !int {
 			report_success('ssh reaches the host')
 			return report_failure('engine socket found', err.msg(), 'on ${app.host}, run `systemctl --user enable --now podman.socket`, or start Docker')
 		}
-		return report_failure('ssh reaches the host', err.msg(), 'check `ssh ${app.host}` and your ~/.ssh/config')
+		return report_failure('ssh reaches the host', err.msg(), 'check `ssh -S none ${app.host}` and your ~/.ssh/config')
 	}
 	report_success('ssh reaches the host')
 
 	mut client := app.connect() or {
-		return report_failure('engine reachable through ${engine_socket}', err.msg(), 'check that `ssh ${app.host}` can forward a socket, and that on ${app.host} the engine socket is enabled: systemctl --user enable --now podman.socket, or start Docker')
+		return report_failure('engine reachable through ${engine_socket}', err.msg(), 'check that `ssh -S none ${app.host}` can forward a socket, and that on ${app.host} the engine socket is enabled: systemctl --user enable --now podman.socket, or start Docker')
 	}
 	report_success('engine reachable through ${engine_socket}')
 

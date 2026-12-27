@@ -9,7 +9,7 @@ $ v test .
 $ v fmt -verify . && v vet .
 ```
 
-Run `v -prod .` as well as `v test .` before pushing: the tests exercise the pure decisions, the archive format and the engine's guards, and a compile error in the command tree would not show up in the test summary alone.
+Run `v -prod .` as well as `v test .` before pushing: the tests exercise the pure decisions, the archive format, the engine's guards, and the commands that change ports against a fake ssh and a fake engine, and a compile error in the command tree would not show up in the test summary alone. The fake ssh needs `sh` and `perl`.
 
 ## Layout
 
@@ -17,7 +17,7 @@ Run `v -prod .` as well as `v test .` before pushing: the tests exercise the pur
 | --- | --- |
 | root | the command line: the command tree, dispatch, and the actions behind each verb |
 | `engine/` | the HTTP client for the Docker Engine API — containers, exec, archives. Engine-neutral: exercised against Podman 5.4.2 and Docker 29.7.2 |
-| `tunnel/` | the ssh child process, the forwarded socket, and the sweep that reclaims tunnels a lost state file left behind |
+| `tunnel/` | the ssh child process, the forwarded socket and ports, and the sweep that reclaims tunnels a lost state file left behind |
 | `state/` | what is remembered between invocations, in `~/.drc` |
 | `ustar/` | a tar writer, because V's `archive.tar` reads archives but does not write them |
 

@@ -53,8 +53,8 @@ Choosing the container, in order of precedence:
   last `drc up`  the session, shared by everything that uses the host
 
 With one of the first two, `up` leaves the session as it is, only remembers the
-host when none is yet, and does not take `--publish`. `down` and `doctor` act on
-the whole host and do not take `--container`.
+host when none is yet. `down` and `doctor` act on the whole host and do not take
+`--container`.
 
 Both flags come before the operands. They may sit either side of the verb,
 except for `x` (or `exec`) and `sh`: those two forward every argument to the
@@ -148,7 +148,7 @@ what to fix.'
 		},
 		Command{
 			name:        'status'
-			description: 'show the tunnel, the session and the selection'
+			description: 'show the tunnel, session, selection and ports'
 			execute:     fn (cmd Command) ! {
 				dispatch(cmd, 0, 0, status_action)
 			}
