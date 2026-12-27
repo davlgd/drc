@@ -320,7 +320,8 @@ const spare = free_from(20)
 const second_web = free_from(30)
 
 fn free_from(offset int) int {
-	first := 20000 + os.getpid() % 200 * 40 + offset
+	// Below those that drc picks.
+	first := 12000 + os.getpid() % 200 * 40 + offset
 	for port in first .. first + 10 {
 		if !tunnel.is_open(port) && !tunnel.is_answered(port) {
 			return port
@@ -811,6 +812,7 @@ fn test_a_creation_without_identifier_is_said_to_be_there() {
 				up_action(mut app, ['alpine', 'a'])!
 			})
 			assert message.contains('creating drc-a: the engine gave no identifier'), message
+			assert message.contains('the container may exist'), message
 		})!
 	}
 }
@@ -1465,6 +1467,7 @@ fn test_only_a_new_container_is_removed_when_it_cannot_start() {
 			up_action(mut app, ['alpine', 'a'])!
 		})
 		assert message.contains('cannot remove a running container'), message
+		assert message.contains('unless another drc uses it, `drc --host myhost rm drc-a`'), message
 		assert os.exists(os.join_path(host.root, 'containers', 'drc-a'))
 	})!
 	// The ports have nothing to do with it.

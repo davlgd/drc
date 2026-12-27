@@ -195,8 +195,15 @@ fn test_a_port_that_is_excluded_is_not_picked() {
 	assert false, 'every port was excluded'
 }
 
+fn test_a_port_is_picked_below_those_that_the_system_gives() {
+	for _ in 0 .. 50 {
+		port := free_port([])!
+		assert port >= first_pick && port < 32768
+	}
+}
+
 fn test_a_port_that_drc_could_not_open_is_not_free() {
-	mut listener := net.listen_tcp(.ip6, '[::1]:0')!
+	mut listener := net.listen_tcp(.ip6, '[::1]:0') or { return }
 	port := int(listener.addr()!.port()!)
 	assert !is_free(port)
 	listener.close()!

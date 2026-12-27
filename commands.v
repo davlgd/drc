@@ -128,7 +128,9 @@ fn (mut a App) create(mut client engine.Client, name string, image string, asked
 				return error('${err.msg()} (${name} was created but may not be running: ${removal(a.host, name)} removes it, to try again with something else)')
 			}
 			failure := a.start_failure(err)
-			client.discard_container(id) or { return error('${failure.msg()}, and ${err.msg()}') }
+			client.discard_container(id) or {
+				return error('${failure.msg()}, and ${err.msg()} (${name} may still exist: unless another drc uses it, ${removal(a.host, name)} removes it)')
+			}
 			if attempts > 0 {
 				continue
 			}

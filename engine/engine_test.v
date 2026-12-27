@@ -91,13 +91,14 @@ fn test_published_ports_bind_to_the_host_loopback_only() {
 }
 
 fn test_a_port_can_have_another_number_on_the_host() {
-	ports := [Port{5432, 5432}, Port{8081, 80}, Port{8082, 80}]
+	ports := [Port{8082, 80}, Port{8081, 80}, Port{5432, 5432}]
 	request := create_request('drc-a', 'alpine', ['true'], ports)
 	encoded := json2.encode(request, escape_unicode: true)
-	assert encoded.contains('"80/tcp":[{"HostIp":"127.0.0.1","HostPort":"8081"},{"HostIp":"127.0.0.1","HostPort":"8082"}]'), encoded
+	assert encoded.contains('"80/tcp":[{"HostIp":"127.0.0.1","HostPort":"8082"},{"HostIp":"127.0.0.1","HostPort":"8081"}]'), encoded
 	creation := decode_creation('{"Config":{"Image":"alpine"},"HostConfig":${encoded.all_after('"HostConfig":')}')!
-	assert creation.ports == ports
-	assert ports.map(it.str()) == ['5432', '8081 -> 80', '8082 -> 80']
+	// Sorted by their number on the host, whatever the order of the engine.
+	assert creation.ports == [Port{5432, 5432}, Port{8081, 80}, Port{8082, 80}]
+	assert creation.ports.map(it.str()) == ['5432', '8081 -> 80', '8082 -> 80']
 }
 
 fn test_a_port_taken_on_the_host_is_told_from_the_other_failures() {

@@ -2,6 +2,7 @@ module tunnel
 
 import net
 import os
+import rand
 
 // Published ports are opened on both loopback addresses, since `localhost` may
 // mean either. Naming them matters: without an address, ssh is content with one
@@ -79,13 +80,16 @@ pub fn is_free(port int) bool {
 		&& [ipv4_loopback, ipv6_loopback].all(bind_error(it, port) !in [C.EADDRINUSE, C.EACCES])
 }
 
+// The ports that drc picks. A container keeps its own, so they are below those that
+// Linux (from 32768) and macOS (from 49152) give to any program that asks for one.
+const first_pick = 20000
+const last_pick = 32000
+
 // free_port returns a port that drc could open, and that is not one of those
 // excluded.
 pub fn free_port(excluded []int) !int {
 	for _ in 0 .. 20 {
-		mut listener := net.listen_tcp(.ip, '${ipv4_loopback}:0')!
-		port := int(listener.addr()!.port()!)
-		listener.close()!
+		port := rand.int_in_range(first_pick, last_pick)!
 		if port !in excluded && is_free(port) {
 			return port
 		}
