@@ -23,8 +23,14 @@ fn dispatch(cmd Command, min int, max int, action Action) {
 	// also has one operand too many, and saying so would hide the real
 	// mistake.
 	if misplaced := misplaced_flag(cmd) {
-		placeholder := if flag := global_flag(misplaced) { flag.placeholder } else { '' }
-		fail(error('${misplaced} must come before the operands, as in `${cmd.full_name()} ${misplaced} ${placeholder} ${cmd.usage}`'))
+		value := if flag := global_flag(misplaced) {
+			' ${flag.placeholder}'
+		} else if misplaced in ['--publish', '-p'] {
+			' <port>'
+		} else {
+			''
+		}
+		fail(error('${misplaced} must come before the operands, as in `${cmd.full_name()} ${misplaced}${value} ${cmd.usage}`'))
 	}
 	if cmd.args.len < min || (max != unbounded && cmd.args.len > max) {
 		fail(error('usage: ${cmd.full_name()} ${cmd.usage}'))
@@ -44,6 +50,7 @@ fn dispatch(cmd Command, min int, max int, action Action) {
 // read_flags keeps the flags that only some verbs declare. The others leave them empty.
 fn (mut a App) read_flags(cmd Command) {
 	a.published_ports = cmd.flags.get_strings('publish') or { [] }
+	a.keep_cmd = cmd.flags.get_bool('keep-cmd') or { false }
 	a.json = cmd.flags.get_bool('json') or { false }
 }
 
@@ -97,11 +104,23 @@ fn misplaced_flag(cmd Command) ?string {
 		return none
 	}
 	for argument in cmd.args {
-		if is_global_flag(argument) {
-			return argument.all_before('=')
+		spelling := argument.all_before('=')
+		is_own := cmd.flags.any(spelling == '--${it.name}'
+			|| (it.abbrev != '' && spelling == '-${it.abbrev}'))
+		if is_own || is_global_flag(argument) {
+			return spelling
 		}
 	}
 	return none
+}
+
+// switches returns the flags of a verb that take no value.
+fn switches(verb string) []string {
+	mut names := []string{}
+	for command in drc_command().commands.filter(it.name == verb) {
+		names << command.flags.filter(it.flag == .bool).map(it.name)
+	}
+	return names
 }
 
 // spellings returns every word that calls one of the commands: their names
@@ -242,9 +261,10 @@ fn check_global_flags(arguments []string) ! {
 			return error(publish_usage(argument.all_after_first('=')))
 		}
 		// That one takes any value other than `true` for `false`.
-		if verb >= 0 && index > verb && arguments[verb] in ['ls', 'status']
-			&& argument.starts_with('--json=') && argument !in ['--json=true', '--json=false'] {
-			return error('--json takes no value')
+		if verb >= 0 && index > verb && argument.starts_with('--')
+			&& argument[2..].all_before('=') in switches(arguments[verb])
+			&& argument.all_after('=') !in [argument, 'true', 'false'] {
+			return error('${argument.all_before('=')} takes no value')
 		}
 		flag := global_flag(argument) or { continue }
 		spelling := argument.all_before('=')

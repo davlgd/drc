@@ -115,6 +115,23 @@ fn test_a_port_taken_on_the_host_is_told_from_the_other_failures() {
 	assert taken_port(error('port is already allocated')) == 0
 }
 
+fn test_the_command_of_the_image_is_kept_by_not_asking_for_any() {
+	asked := json2.encode(create_request('drc-a', 'alpine', ['tail', '-f'], []))
+	assert asked.contains('"Cmd":["tail","-f"]')
+	alone := json2.encode(create_request('drc-a', 'alpine', [], []))
+	assert !alone.contains('Cmd')
+	// Even an empty one would replace that of the image.
+	assert !asked.contains('Entrypoint') && !alone.contains('Entrypoint')
+	for command, expected in {
+		'["a","b"]': ['a', 'b']
+		'null':      []string{}
+		'[]':        []string{}
+	} {
+		body := '{"State":{"Running":true},"Config":{"Image":"alpine","Cmd":${command}},"HostConfig":{}}'
+		assert decode_creation(body)!.cmd == expected
+	}
+}
+
 fn test_a_container_that_does_not_run_is_told_from_the_others() {
 	containers := decode_containers('[
 		{"Names":["/drc-a"],"Image":"alpine","State":"running","Status":"Up 2 days"},

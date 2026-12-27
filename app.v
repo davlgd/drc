@@ -3,6 +3,7 @@ module main
 import engine
 import os
 import state
+import time
 import tunnel
 
 // name_prefix marks the containers drc manages. `ls` lists only these, and
@@ -14,6 +15,10 @@ const name_prefix = 'drc-'
 // nothing. `tail -f /dev/null` exists in every base image, including ones
 // without a full coreutils.
 const keep_alive = ['tail', '-f', '/dev/null']!
+
+// settling_time is how long the own command of an image has to run before `up`
+// calls the container ready.
+const settling_time = time.second
 
 // image_aliases spell out distributions whose image name differs from the
 // name people use for them.
@@ -30,6 +35,8 @@ struct App {
 	// published_ports are the ports `up` was asked to publish, as typed.
 mut:
 	published_ports []string
+	// keep_cmd asks `up` for the own command of the image.
+	keep_cmd bool
 	// json asks `ls` and `status` for an output that scripts can read.
 	json      bool
 	host      string
