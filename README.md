@@ -94,7 +94,7 @@ $ drc rm                          # done
 
 Short distribution names are expanded for you: `alpine`, `debian`, `ubuntu`, `fedora`, `rockylinux` and any other Docker Hub official image work by name. `arch`, `leap` and `tumbleweed` are spelled out to their real image names, and a full reference such as `ghcr.io/owner/image:tag` is taken as given.
 
-`up` names the container after the image's last segment, prefixed with `drc-`. Pass `[name]` when you want several containers from the same image. Reusing a name with a different image is refused rather than silently handing you the old container.
+`up` names the container after the image's last segment, prefixed with `drc-`, unless you [selected one](#choosing-the-container). Pass `[name]` when you want several containers from the same image. Reusing a name with a different image is refused rather than silently handing you the old container.
 
 ### Choosing the host
 

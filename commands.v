@@ -26,11 +26,19 @@ fn up_action(mut app App, args []string) !int {
 	// new tunnel. Recorded before connecting, so the one opened below already
 	// carries them.
 	ports := app.published_ports
-	if app.selection.changes_ports(ports, app.state.ports)! {
+	previous_ports := app.state.ports.clone()
+	changes_ports := app.selection.changes_ports(ports, previous_ports)!
+	if changes_ports {
 		app.reopen_with_ports(ports)!
 	}
 
-	mut client := app.connect()!
+	mut client := app.connect() or {
+		if changes_ports {
+			// Why the connection failed matters more than a failure here.
+			app.restore_ports(ports, previous_ports) or {}
+		}
+		return err
+	}
 	// Recorded as soon as the host has proved reachable, not at the end: a
 	// failure below would otherwise leave `status` and `doctor` unable to say
 	// which host was being worked on.

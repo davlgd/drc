@@ -471,6 +471,11 @@ fn test_down_only_forgets_the_tunnel_it_closed() {
 	with_home('down', fn () ! {
 		mut app := new_app('myhost')!
 		record('myhost', 42, [])!
+		// Held by another drc, which may be stuck: `down` does not wait for it.
+		turn := app.state.acquire('myhost')!
+		defer {
+			turn.release()
+		}
 		app.forget_tunnel(41)!
 		assert state.load('myhost')!.pid == 42
 		app.forget_tunnel(42)!
@@ -565,6 +570,58 @@ fn test_ports_that_another_tunnel_replaced_are_not_announced() {
 		assert recorded.container == ''
 		assert recorded.ports == []
 	})!
+}
+
+fn test_a_tunnel_that_already_has_the_ports_is_kept() {
+	with_home('same', fn () ! {
+		mut late := new_app('myhost')!
+		record('myhost', 42, [8080])!
+		late.reopen_with_ports([8080])!
+		assert state.load('myhost')!.pid == 42
+		late.reopen_with_ports([])!
+		assert state.load('myhost')!.pid == 0
+	})!
+}
+
+fn test_ports_that_prevent_the_tunnel_are_not_kept() {
+	with_home('restore', fn () ! {
+		mut app := new_app('myhost')!
+		app.reopen_with_ports([8080])!
+		app.restore_ports([8080], [5432])!
+		assert state.load('myhost')!.ports == [5432]
+
+		// Another drc has changed them, or opened a tunnel with them.
+		app.restore_ports([8080], [])!
+		assert state.load('myhost')!.ports == [5432]
+		record('myhost', 42, [8080])!
+		app.restore_ports([8080], [])!
+		assert state.load('myhost')!.ports == [8080]
+	})!
+}
+
+fn test_a_selected_up_does_not_wait_for_the_lock() {
+	with_home('patient', fn () ! {
+		mut app := new_app('myhost')!
+		app.selection = Selection{'drc-gnu', container_variable}
+		turn := app.state.acquire('myhost')!
+		defer {
+			turn.release()
+		}
+		app.move_session('drc-gnu', [])!
+	})!
+}
+
+fn test_a_tunnel_whose_engine_does_not_answer_is_not_used_again() {
+	assert opened_by_another(41, 42, true)
+	assert !opened_by_another(41, 42, false)
+	assert !opened_by_another(42, 42, true)
+}
+
+fn test_a_host_that_would_leave_the_state_directory_is_refused() {
+	assert is_safe_host('myhost') && is_safe_host('user@10.0.0.1')
+	for host in ['', '-oProxyCommand=id', 'a/b', '../b', 'a\\b'] {
+		assert !is_safe_host(host), host
+	}
 }
 
 fn test_a_tunnel_that_another_drc_has_just_opened_is_not_replaced() {

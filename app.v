@@ -88,8 +88,8 @@ fn (mut a App) open_tunnel() ! {
 		turn.release()
 	}
 	recorded := state.load(a.host)!
-	if recorded.pid != known && tunnel.alive(recorded.local_socket(), recorded.pid) {
-		// Another drc has just replaced it.
+	is_alive := tunnel.alive(recorded.local_socket(), recorded.pid)
+	if opened_by_another(known, recorded.pid, is_alive) {
 		a.state = recorded
 		return
 	}
@@ -109,6 +109,13 @@ fn (mut a App) open_tunnel() ! {
 		tunnel.close(pid)
 		return err
 	}
+}
+
+// opened_by_another tells whether the recorded tunnel can be used instead of
+// opening one. Not when it is the one already known: this drc replaces it because
+// its engine does not answer, even though ssh still runs.
+fn opened_by_another(known int, recorded int, is_alive bool) bool {
+	return recorded != known && is_alive
 }
 
 // record_tunnel is called with the lock held, so the recorded ports are still
@@ -136,6 +143,11 @@ fn (mut a App) reopen_with_ports(ports []int) ! {
 		turn.release()
 	}
 	a.reload()!
+	if a.state.ports == ports {
+		// Another drc has made the same change meanwhile. Closing its tunnel
+		// would interrupt it for nothing.
+		return
+	}
 	if a.state.pid != 0 && tunnel.is_ours(a.state.pid, a.host, a.state.local_socket()) {
 		tunnel.close(a.state.pid)
 	}
@@ -145,9 +157,24 @@ fn (mut a App) reopen_with_ports(ports []int) ! {
 	a.state.save()!
 }
 
+// restore_ports puts back the ports that were there before `failed` ones, with
+// which no tunnel could be opened. Every later command would fail on them. What
+// another drc has recorded since is left alone.
+fn (mut a App) restore_ports(failed []int, previous []int) ! {
+	turn := a.state.acquire(a.host)!
+	defer {
+		turn.release()
+	}
+	a.reload()!
+	if a.state.pid == 0 && a.state.ports == failed {
+		a.state.ports = previous
+		a.state.save()!
+	}
+}
+
 // forget_tunnel records that the tunnel held by this process is closed. It does
-// not take the lock: `down` is the way out when another drc is stuck, and has
-// nothing to say about a tunnel opened since.
+// not take the lock: `down` has to be able to close a tunnel on which another
+// drc is stuck, and has nothing to say about one opened since.
 fn (mut a App) forget_tunnel(pid int) ! {
 	a.reload()!
 	if a.state.pid == pid {
@@ -171,15 +198,15 @@ fn (a &App) remember_host() ! {
 // The recorded ports are those of the tunnel, which another drc may have
 // replaced since this one asked for its own.
 fn (mut a App) move_session(name string, ports []int) !string {
+	if a.selection.name != '' {
+		return a.state.container
+	}
 	turn := a.state.acquire(a.host)!
 	defer {
 		turn.release()
 	}
 	a.reload()!
 	previous := a.state.container
-	if a.selection.name != '' {
-		return previous
-	}
 	if a.state.ports != ports {
 		return error('another drc has changed the ports published from ${a.host} meanwhile: run the same command again')
 	}

@@ -89,19 +89,21 @@ pub fn load(host string) !State {
 
 // save writes the state back to disk.
 pub fn (s &State) save() ! {
-	// Written through a temporary file: a crash halfway through a direct
-	// write would leave a truncated file, and two drc running at once
-	// would interleave their bytes.
-	temporary := '${s.path}.${os.getpid()}.tmp'
-	os.write_file(temporary, json2.encode(s, prettify: true, escape_unicode: true)) or {
-		return error('writing ${s.path}: ${err.msg()}')
-	}
+	replace(s.path, json2.encode(s, prettify: true, escape_unicode: true))!
+}
+
+// replace writes a file through a temporary one: a crash halfway through a
+// direct write would leave a truncated file, and another drc could read it
+// before it is complete.
+fn replace(path string, content string) ! {
+	temporary := '${path}.${os.getpid()}.tmp'
+	os.write_file(temporary, content) or { return error('writing ${path}: ${err.msg()}') }
 	// The state directory is private; the files in it should be too. A
 	// failure here is not worth refusing the write over.
 	os.chmod(temporary, 0o600) or {}
-	os.mv(temporary, s.path, overwrite: true) or {
+	os.mv(temporary, path, overwrite: true) or {
 		os.rm(temporary) or {}
-		return error('writing ${s.path}: ${err.msg()}')
+		return error('writing ${path}: ${err.msg()}')
 	}
 }
 
@@ -175,6 +177,5 @@ pub fn current_host() string {
 // set_current_host remembers host as the default for later commands.
 pub fn set_current_host(host string) ! {
 	path := os.join_path(directory()!, current_host_file)
-	os.write_file(path, host + '\n') or { return error('writing ${path}: ${err.msg()}') }
-	os.chmod(path, 0o600) or {}
+	replace(path, host + '\n')!
 }
