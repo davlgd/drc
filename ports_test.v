@@ -3,6 +3,7 @@ module main
 import engine
 import net
 import net.unix
+import net.urllib
 import os
 import state
 import time
@@ -230,7 +231,8 @@ fn answer(root string, request string) (int, string) {
 	if !path.starts_with('/containers/') {
 		return 200, '{}'
 	}
-	name := path.all_after('/containers/').all_before('?').all_before('/')
+	escaped := path.all_after('/containers/').all_before('?').all_before('/')
+	name := urllib.query_unescape(escaped) or { return 400, '{}' }
 	file := os.join_path(directory, name)
 	content := os.read_file(file) or { return 404, '{"message":"No such container"}' }
 	if method == 'DELETE' {
@@ -1133,4 +1135,22 @@ fn test_status_tells_the_ports_that_answer_from_the_others() {
 	assert lines[1].starts_with('5432 by drc-c, not reachable here: `drc --host myhost --container drc-c up docker.io/library/alpine`')
 	assert lines[2].starts_with('9090 by no container')
 	assert published_lines('myhost', containers[..1], [8080, 8081]).len == 1
+}
+
+fn test_a_suggested_command_holds_nothing_that_a_shell_would_run() {
+	for image in ['alpine;id', 'alpine`id`', 'alpine\nid', r'alpine$(id)', 'alpine id', ''] {
+		lines := published_lines('myhost', [Published{'drc-a', image, [web]}], [])
+		assert lines == ['${web} by drc-a, not reachable here']
+	}
+	image := 'ghcr.io/Some_one/a-b:1.0@sha256:0a'
+	lines := published_lines('myhost', [Published{'drc-a', image, [web]}], [])
+	assert lines[0].contains(' up ${image}`'), lines[0]
+}
+
+fn test_a_container_with_a_name_that_a_shell_would_run_is_left_out() {
+	with_host([], fn (host Host, mut app App) ! {
+		host.runs(r'drc-a$(id)', web)!
+		host.runs('drc-b', database)!
+		assert app.published_containers(client_of(app))!.map(it.name) == ['drc-b']
+	})!
 }

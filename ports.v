@@ -52,10 +52,11 @@ struct Published {
 	ports []int
 }
 
-// published_containers lists the containers of drc that publish ports now.
+// published_containers lists the containers of drc that publish ports now. One
+// whose name drc would refuse cannot be managed by it, and no engine creates one.
 fn (a &App) published_containers(client &engine.Client) ![]Published {
 	mut containers := []Published{}
-	for container in client.list_containers(name_prefix)!.filter(it.is_running) {
+	for container in client.list_containers(name_prefix)!.filter(it.is_running && is_safe_name(it.name)) {
 		// One removed since then has no ports either.
 		creation := client.container_creation(container.name) or {
 			// Going on without it would close its ports.
@@ -263,7 +264,13 @@ fn published_lines(host string, containers []Published, forwarded []int) []strin
 			lines << '${join_ports(reachable)} by ${container.name}, reachable on localhost here'
 		}
 		if missing.len > 0 {
-			lines << '${join_ports(missing)} by ${container.name}, not reachable here: `drc --host ${host} ${container_flag} ${container.name} up ${with_registry(container.image)}` tries again and says why'
+			line := '${join_ports(missing)} by ${container.name}, not reachable here'
+			// The command is there to be copied, and the image is what the engine says.
+			lines << if is_safe_image(container.image) {
+				'${line}: `drc --host ${host} ${container_flag} ${container.name} up ${with_registry(container.image)}` tries again and says why'
+			} else {
+				line
+			}
 		}
 	}
 	published := all_ports(containers)
@@ -272,6 +279,11 @@ fn published_lines(host string, containers []Published, forwarded []int) []strin
 		lines << '${join_ports(unused)} by no container that runs, but open here: an `up` is still at work, or the next one will close it'
 	}
 	return lines
+}
+
+// is_safe_image tells whether a shell takes a reference as it is.
+fn is_safe_image(image string) bool {
+	return image != '' && image.bytes().all(it.is_alnum() || it in [`.`, `_`, `-`, `/`, `:`, `@`])
 }
 
 fn join_ports(ports []int) string {
