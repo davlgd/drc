@@ -6,6 +6,10 @@ import os
 import strconv
 import ustar
 
+#include <sys/stat.h>
+
+fn C.fchmod(descriptor i32, mode u32) i32
+
 // executable_mode and file_mode are the permissions drc records on the way
 // out. Only the executable bit is worth carrying: it is what makes a pushed
 // script runnable.
@@ -413,13 +417,18 @@ fn create_new(path string, mode int) !int {
 // also be writable in a directory that is not. The other way round, replacing a
 // read-only file would work, where opening it is refused.
 fn (e &Extractor) is_written_in_place() bool {
+	return e.has_to_stay() || (os.exists(e.target) && !os.is_writable(os.dir(e.target)))
+}
+
+// has_to_stay tells whether what is at the target now must not be replaced,
+// whatever its directory allows.
+fn (e &Extractor) has_to_stay() bool {
 	if os.is_link(e.target) {
 		return true
 	}
 	// Not `os.is_file`, which is true for anything but a directory.
-	previous := os.stat(e.target) or { return false }
-	return previous.get_filetype() != .regular || previous.nlink > 1 || !os.is_writable(e.target)
-		|| !os.is_writable(os.dir(e.target))
+	current := os.stat(e.target) or { return false }
+	return current.get_filetype() != .regular || current.nlink > 1 || !os.is_writable(e.target)
 }
 
 fn (mut e Extractor) data_block(mut _read tar.Read, data []u8, _pending int) {
@@ -465,15 +474,21 @@ fn close_output(descriptor int) ! {
 // complete ends a file. One that is the destination itself still has to wait,
 // since another entry would turn the destination into a directory.
 fn (mut e Extractor) complete() {
-	output := e.output
-	e.output = -1
-	close_output(output) or {
-		e.fail('writing ${e.target}: ${err.msg()}${e.leftover()}')
-		return
+	if e.partial == '' {
+		e.close() or { return }
 	}
 	e.unfinished = false
 	if e.into_directory {
 		e.settle()
+	}
+}
+
+fn (mut e Extractor) close() ! {
+	output := e.output
+	e.output = -1
+	close_output(output) or {
+		e.fail('writing ${e.target}: ${err.msg()}${e.leftover()}')
+		return err
 	}
 }
 
@@ -482,9 +497,34 @@ fn (mut e Extractor) settle() {
 	if e.partial == '' {
 		return
 	}
+	e.follow_target() or {
+		e.fail('${e.target} was not replaced: ${err.msg()}')
+		return
+	}
+	e.close() or { return }
 	os.rename(e.partial, e.target) or { e.overwrite(err.msg()) }
 	if e.failure == '' {
 		e.partial = ''
+	}
+}
+
+// follow_target looks at the target again, since the user may have changed it
+// while its content was being received. The partial file takes the permissions
+// it has now, and gives up when it can no longer be replaced.
+fn (mut e Extractor) follow_target() ! {
+	changed := error('it changed during the copy')
+	if e.has_to_stay() {
+		return changed
+	}
+	current := os.stat(e.target) or { return }
+	created := os.stat(e.partial)!
+	if created.uid != current.uid || created.gid != current.gid {
+		return changed
+	}
+	// Through the descriptor: in a shared directory, the path could lead to
+	// another file by now.
+	if C.fchmod(e.output, current.mode & 0o777) != 0 {
+		return error(os.posix_get_error_msg(C.errno))
 	}
 }
 

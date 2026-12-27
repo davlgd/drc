@@ -273,6 +273,81 @@ fn test_a_file_that_cannot_be_replaced_is_written_in_place() {
 	assert os.read_file(file)! == 'payload'
 }
 
+// extract_around changes the destination once the copy has started.
+fn extract_around(archive []u8, destination string, change fn () !) !string {
+	mut unpacker := new_unpacker(destination)!
+	defer {
+		unpacker.extractor.abandon()
+	}
+	unpacker.write(archive[..700])!
+	change()!
+	unpacker.write(archive[700..]) or { return err.msg() }
+	unpacker.finish() or { return err.msg() }
+	return ''
+}
+
+fn test_permissions_changed_during_the_copy_are_kept() {
+	root := scratch('changed')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	directory := os.join_path(root, 'dest')
+	file := os.join_path(directory, 'file')
+	archive := archive_of([], 'file')!
+	for destination in [directory, file] {
+		for existed in [true, false] {
+			os.rm(file) or {}
+			if existed {
+				os.write_file(file, 'original')!
+				os.chmod(file, 0o644)!
+			}
+			assert extract_around(archive, destination, fn [file] () ! {
+				os.write_file(file, 'changed')!
+				os.chmod(file, 0o600)!
+			})! == ''
+			assert os.read_file(file)! == 'payload'
+			assert os.stat(file)!.mode & 0o777 == 0o600
+			assert os.ls(directory)! == ['file']
+		}
+	}
+}
+
+fn test_a_file_that_has_to_stay_since_the_copy_started_is_not_replaced() {
+	root := scratch('stay')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	directory := os.join_path(root, 'dest')
+	file := os.join_path(directory, 'file')
+	other := os.join_path(root, 'other')
+	archive := archive_of([], 'file')!
+	mut changes := {
+		'symlink':   fn [file, other] () ! {
+			os.mv(file, other)!
+			os.symlink(other, file)!
+		}
+		'hard link': fn [file, other] () ! {
+			os.link(file, other)!
+		}
+	}
+	// Root may write everywhere.
+	if os.geteuid() != 0 {
+		changes['read-only'] = fn [file] () ! {
+			os.chmod(file, 0o444)!
+		}
+	}
+	for destination in [directory, file] {
+		for name, change in changes {
+			os.rm(file) or {}
+			os.rm(other) or {}
+			os.write_file(file, 'original')!
+			assert extract_around(archive, destination, change)! == '${file} was not replaced: it changed during the copy', name
+			assert os.read_file(file)! == 'original', name
+			assert os.ls(directory)! == ['file'], name
+		}
+	}
+}
+
 fn test_a_file_that_would_not_stay_the_same_is_written_in_place() {
 	root := scratch('identity')!
 	defer {
@@ -324,7 +399,7 @@ fn test_a_file_that_refuses_to_be_replaced_receives_the_content() {
 		target:  target
 		partial: os.join_path(root, 'missing')
 	}
-	lost.settle()
+	lost.overwrite('refused')
 	assert lost.failure.starts_with('replacing ${target}: '), lost.failure
 	assert os.read_file(target)! == content
 
@@ -346,7 +421,7 @@ fn test_a_file_that_refuses_to_be_replaced_receives_the_content() {
 			target:  '/dev/full'
 			partial: source
 		}
-		extractor.settle()
+		extractor.overwrite('refused')
 		extractor.abandon()
 		assert extractor.failure.ends_with('it is incomplete, but ${source} is not'), extractor.failure
 		assert os.read_file(source)! == content
