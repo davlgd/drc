@@ -24,9 +24,9 @@ if [ "$1" = -N ]; then
 		esac
 		shift
 	done
-	: > "$control"
-	# Keeps the command line by which drc recognises its tunnels.
-	exec perl -e "\$0 = shift; sleep 30" "$line"
+	# Under the command line by which drc recognises its tunnels, before the
+	# control socket says that it is ready.
+	exec perl -e "\$0 = shift; open(F, q(>), shift); close(F); sleep 30" "$line" "$control"
 fi
 while [ $# -gt 1 ]; do
 	case "$1" in
