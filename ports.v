@@ -80,6 +80,9 @@ fn all_ports(containers []Published) []int {
 // nothing to close: the ports of the others are up to whoever changes them.
 fn (mut a App) sync_ports(client &engine.Client, own []int) ![]PortFailure {
 	a.reload()!
+	if own.len == 0 && a.state.ports.len == 0 {
+		return []
+	}
 	if own.len == 0 {
 		wanted := all_ports(published_containers(client)!)
 		if a.state.ports.all(it in wanted) {

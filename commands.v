@@ -74,7 +74,8 @@ fn (mut a App) start(mut client engine.Client, name string, image string, ports 
 		client.start_container(name)!
 		return ports
 	}
-	if existing.image != image && existing.image != '${image}:latest' {
+	// Another client may have used a short name, which Docker keeps.
+	if qualify_image(existing.image) !in [image, '${image}:latest'] {
 		return error('${name} already exists, from ${existing.image}: remove it with `drc rm ${name}` or pick another name')
 	}
 	missing := ports.filter(it !in existing.ports)
@@ -199,7 +200,8 @@ fn enter_action(mut app App, _args []string) !int {
 	mut client := app.connect()!
 	client.start_container(container)!
 	// One that was stopped had its ports closed.
-	app.announce_ports(client, container, client.container_creation(container)!.ports)
+	creation := client.container_creation(container) or { engine.Creation{} }
+	app.announce_ports(client, container, creation.ports)
 
 	// Which shell to run is decided here, over the API, rather than with a
 	// `sh -c 'exec bash || exec sh'` on the far side. ssh flattens its
@@ -290,7 +292,9 @@ fn remove_action(mut app App, args []string) !int {
 	}
 
 	mut client := app.connect()!
-	ports := client.container_creation(name)!.ports
+	// Only used to close its ports here, which must not prevent the removal: the
+	// recorded ones that no container publishes are closed without it.
+	creation := client.container_creation(name) or { engine.Creation{} }
 	client.remove_container(name) or {
 		// It may be gone already, with its ports still open here. Why the removal
 		// failed matters more than a failure here.
@@ -299,7 +303,7 @@ fn remove_action(mut app App, args []string) !int {
 	}
 
 	// First, since the container is gone whatever happens next.
-	app.announce_ports(client, name, ports)
+	app.announce_ports(client, name, creation.ports)
 
 	app.forget_container(name) or {
 		return error('${name} was removed, but is still recorded as the session: ${err.msg()}')

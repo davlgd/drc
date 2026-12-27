@@ -218,7 +218,11 @@ fn answer(root string, request string) (int, string) {
 		return 204, ''
 	}
 	bindings := content.all_after(' ').fields().map('"${it}/tcp":[{"HostIp":"127.0.0.1","HostPort":"${it}"}]')
-	return 200, '{"Config":{"Image":"docker.io/library/alpine"},"HostConfig":{"PortBindings":{${bindings.join(',')}}}}'
+	if os.exists(os.join_path(root, 'damaged')) {
+		return 500, '{"message":"cannot inspect it"}'
+	}
+	image := os.read_file(os.join_path(root, 'image')) or { 'docker.io/library/alpine' }
+	return 200, '{"Config":{"Image":"${image}"},"HostConfig":{"PortBindings":{${bindings.join(',')}}}}'
 }
 
 fn client_of(app &App) &engine.Client {
@@ -518,6 +522,44 @@ fn test_enter_opens_the_ports_of_a_container_that_had_stopped() {
 	})!
 }
 
+fn test_a_container_that_cannot_be_inspected_can_be_entered_and_removed() {
+	with_host([web], fn (host Host, mut app App) ! {
+		host.opened(web)!
+		host.runs('drc-a', web)!
+		os.write_file(os.join_path(host.root, 'damaged'), '')!
+		app.selection = Selection{'drc-a', container_variable}
+		enter_action(mut app, [])!
+		remove_action(mut app, [])!
+		assert !os.exists(os.join_path(host.root, 'containers', 'drc-a'))
+		assert host.open() == []
+	})!
+}
+
+fn test_a_container_made_with_a_short_image_name_is_the_same() {
+	with_host([], fn (host Host, mut app App) ! {
+		host.has('drc-a', 'exited', web)!
+		for image in ['alpine', 'alpine:latest', 'docker.io/library/alpine:latest'] {
+			os.write_file(os.join_path(host.root, 'image'), image)!
+			up_action(mut app, ['alpine', 'a'])!
+		}
+		for image in ['alpine:3.20', 'debian', 'ghcr.io/me/alpine'] {
+			os.write_file(os.join_path(host.root, 'image'), image)!
+			message := failure_of(fn [mut app] () ! {
+				up_action(mut app, ['alpine', 'a'])!
+			})
+			assert message.contains('already exists, from ${image}'), message
+		}
+	})!
+}
+
+fn test_a_host_that_forwards_nothing_is_not_asked_about_its_ports() {
+	with_host([], fn (host Host, mut app App) ! {
+		// The list of the containers would fail.
+		os.write_file(os.join_path(host.root, 'containers', 'drc-wedges'), 'running ')!
+		assert app.sync_ports(client_of(app), [])! == []
+	})!
+}
+
 fn test_rm_closes_the_ports_of_a_container_that_is_already_gone() {
 	with_host([web], fn (host Host, mut app App) ! {
 		host.opened(web)!
@@ -559,6 +601,7 @@ fn test_a_port_is_refused_when_another_program_has_half_of_it() {
 				app.open_port(port)!
 			})
 			assert message.contains('already in use'), message
+			assert host.was_asked_nothing() == (recorded.len == 0)
 			assert host.open() == []
 			assert state.load('myhost')!.ports == []
 		}
