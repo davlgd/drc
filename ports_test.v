@@ -297,7 +297,7 @@ fn test_up_does_not_succeed_when_a_port_it_was_asked_for_is_closed() {
 		message := failure_of(fn [mut app] () ! {
 			up_action(mut app, ['alpine', 'short'])!
 		})
-		assert message.contains('8080'), message
+		assert message.contains('stopped as soon as'), message
 		assert host.open() == []
 	})!
 	// Nothing is known of the ports once the engine fails.
@@ -362,17 +362,30 @@ fn test_a_port_that_cannot_be_closed_stays_recorded() {
 	})!
 }
 
-fn test_up_does_not_succeed_when_ssh_ends_meanwhile() {
+fn test_a_port_that_failed_is_not_said_to_answer() {
 	with_host([8080], fn (host Host, mut app App) ! {
 		// Neither opened again nor closed, so still recorded.
 		host.refuses(['broken 127.0.0.1:8080', 'stuck 127.0.0.1:8080'])!
-		host.has('drc-a', 'exited', 8080)!
-		app.published_ports = [8080]
+		host.runs('drc-a', 8080)!
+		assert app.announce_ports(client_of(app), 'drc-a', [8080]) == [8080]
+		assert state.load('myhost')!.ports == [8080]
+	})!
+}
+
+fn test_a_port_that_is_only_recorded_does_not_escape_the_check() {
+	with_host([], fn (host Host, mut app App) ! {
+		// Left by a drc that was interrupted, and taken since by a program that
+		// ssh would not notice on macOS.
+		port, mut listener := taken(.ip, '0.0.0.0')!
+		app.state.ports = [port]
+		app.state.save()!
+		app.published_ports = [port]
 		message := failure_of(fn [mut app] () ! {
 			up_action(mut app, ['alpine', 'a'])!
 		})
-		assert message.contains('8080'), message
-		assert state.load('myhost')!.ports == [8080]
+		listener.close()!
+		assert message.contains('already in use'), message
+		assert !os.exists(os.join_path(host.root, 'containers', 'drc-a'))
 	})!
 }
 
@@ -625,7 +638,7 @@ fn test_status_tells_the_ports_that_answer_from_the_others() {
 	lines := published_lines('myhost', containers, [8080, 8081, 9090])
 	assert lines.len == 3
 	assert lines[0] == '8080, 8081 by drc-a, reachable on localhost here'
-	assert lines[1].starts_with('5432 by drc-c, not reachable here: `drc --host myhost --container c up alpine`')
+	assert lines[1].starts_with('5432 by drc-c, not reachable here: `drc --host myhost --container drc-c up alpine`')
 	assert lines[2].starts_with('9090 by no container')
 	assert published_lines('myhost', containers[..1], [8080, 8081]).len == 1
 }

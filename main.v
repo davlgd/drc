@@ -148,7 +148,7 @@ what to fix.'
 		},
 		Command{
 			name:        'status'
-			description: 'show the tunnel, the session and the selection'
+			description: 'show the tunnel, session, selection and ports'
 			execute:     fn (cmd Command) ! {
 				dispatch(cmd, 0, 0, status_action)
 			}

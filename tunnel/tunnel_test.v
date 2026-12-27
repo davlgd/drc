@@ -119,6 +119,16 @@ fn test_a_path_too_long_for_the_control_socket_is_refused() {
 	assert message.contains('at most 87'), message
 }
 
+fn test_only_an_address_that_cannot_be_used_is_done_without() {
+	check_bind(0, '127.0.0.1', 80)!
+	check_bind(C.EADDRNOTAVAIL, '[::1]', 80)!
+	mut message := ''
+	check_bind(C.EADDRINUSE, '127.0.0.1', 80) or { message = err.msg() }
+	assert message.contains('already in use'), message
+	check_bind(C.EACCES, '127.0.0.1', 80) or { message = err.msg() }
+	assert message.contains('more privileges'), message
+}
+
 fn test_a_tunnel_without_a_control_socket_says_what_to_do() {
 	mut message := ''
 	forward('myhost', '/nonexistent/myhost.sock', 8080) or { message = err.msg() }

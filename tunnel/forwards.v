@@ -34,13 +34,7 @@ pub fn forward(host string, local_socket string, port int) ! {
 			return error('forwarding port ${port}: ${result.output.trim_space()}')
 		}
 		// ssh only gives the reason to its log.
-		obstacle := bind_error(address, port)
-		if obstacle == C.EADDRINUSE {
-			return error('port ${port} is already in use on this machine, at ${address}')
-		}
-		if obstacle == C.EACCES {
-			return error('opening port ${port} on this machine takes more privileges: use one from 1024')
-		}
+		check_bind(bind_error(address, port), address, port)!
 	}
 	if !opened {
 		return error('ssh could not open port ${port} on this machine')
@@ -64,6 +58,17 @@ pub fn is_answered(port int) bool {
 pub fn is_open(port int) bool {
 	return bind_error(ipv4_loopback, port) == C.EADDRINUSE
 		|| bind_error(ipv6_loopback, port) == C.EADDRINUSE
+}
+
+// check_bind fails when an errno means that a port is out of reach. The others only
+// say that this machine cannot use the address.
+fn check_bind(errno int, address string, port int) ! {
+	if errno == C.EADDRINUSE {
+		return error('port ${port} is already in use on this machine, at ${address}')
+	}
+	if errno == C.EACCES {
+		return error('opening port ${port} on this machine takes more privileges: use one from 1024')
+	}
 }
 
 // bind_error tells what prevents a program from listening on a port of this
@@ -92,7 +97,7 @@ pub fn cancel(host string, local_socket string, port int) ! {
 // check_control fails when the tunnel does not take requests.
 pub fn check_control(host string, local_socket string) ! {
 	if !os.exists(control_socket(local_socket)) {
-		return error('the tunnel to ${host} is closed, or was opened by an older drc: run `drc down`, then the same command again')
+		return error('the tunnel to ${host} is closed, or was opened by an older drc: run `drc down`, and the next command opens a new one with the published ports')
 	}
 }
 

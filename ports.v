@@ -158,7 +158,8 @@ fn (mut a App) reserve_ports(client &engine.Client, name string, ports []int) ! 
 	if ports.len == 0 {
 		return
 	}
-	for container in published_containers(client)! {
+	containers := published_containers(client)!
+	for container in containers {
 		for port in container.ports {
 			if port in ports && container.name != name {
 				return error('port ${port} is already published by ${container.name}')
@@ -171,12 +172,20 @@ fn (mut a App) reserve_ports(client &engine.Client, name string, ports []int) ! 
 		turn.release()
 	}
 	a.reload()!
-	if ports.all(it in a.state.ports) {
-		// The next sync_ports checks them.
-		return
+	tunnel.check_control(a.host, a.state.local_socket()) or {
+		if ports.all(it in a.state.ports) {
+			// Opened by an older drc, which asked for these ports from the start.
+			return
+		}
+		return err
 	}
-	tunnel.check_control(a.host, a.state.local_socket())!
+	running := all_ports(containers)
 	for port in ports {
+		if port in a.state.ports && port !in running {
+			// An interrupted drc may have recorded it without opening it. Closed
+			// first, so that open_port checks it like a new one.
+			a.close_port(port)!
+		}
 		a.open_port(port)!
 	}
 }
@@ -202,8 +211,7 @@ fn published_lines(host string, containers []Published, forwarded []int) []strin
 			lines << '${join_ports(reachable)} by ${container.name}, reachable on localhost here'
 		}
 		if missing.len > 0 {
-			name := container.name.trim_string_left(name_prefix)
-			lines << '${join_ports(missing)} by ${container.name}, not reachable here: `drc --host ${host} ${container_flag} ${name} up ${container.image}` tries again and says why'
+			lines << '${join_ports(missing)} by ${container.name}, not reachable here: `drc --host ${host} ${container_flag} ${container.name} up ${container.image}` tries again and says why'
 		}
 	}
 	published := all_ports(containers)
