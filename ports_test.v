@@ -462,6 +462,20 @@ fn test_a_port_that_cannot_be_closed_stays_recorded() {
 	})!
 }
 
+fn test_a_port_closed_with_the_tunnel_is_not_said_to_be_open() {
+	with_host([web], fn (host Host, mut app App) ! {
+		// What `down` does while this drc closes the port.
+		mut other := new_app('myhost')!
+		other.forget_tunnel(app.state.pid)!
+		os.rm(app.state.local_socket().replace('.sock', '.ctl'))!
+		os.rm(app.state.local_socket())!
+		app.close_port(web)!
+		assert state.load('myhost')!.ports == []
+		// Put back for the end of the test.
+		os.symlink(os.join_path(host.root, 'engine.sock'), app.state.local_socket())!
+	})!
+}
+
 fn test_a_port_that_a_failed_command_leaves_open_is_said() {
 	with_host([], fn (host Host, mut app App) ! {
 		host.refuses(['stuck 127.0.0.1:${web}'])!

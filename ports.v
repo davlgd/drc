@@ -184,7 +184,13 @@ fn (mut a App) open_port(port int) ! {
 
 fn (mut a App) close_port(port int) ! {
 	tunnel.cancel(a.host, a.state.local_socket(), port) or {
-		return error(still_open(port, err.msg()))
+		reason := err.msg()
+		if !tunnel.alive(a.state.local_socket(), a.state.pid) {
+			// `down` does not take the lock. The port was closed with the tunnel, and
+			// the next one starts without any.
+			return
+		}
+		return error(still_open(port, reason))
 	}
 	a.record_ports(a.state.ports.filter(it != port)) or {
 		return error('port ${port} is closed here, but still recorded: ${err.msg()}')
