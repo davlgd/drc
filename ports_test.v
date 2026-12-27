@@ -150,14 +150,32 @@ fn (h Host) was_asked_nothing() bool {
 fn serve(mut listener unix.StreamListener, root string) {
 	for {
 		mut conn := listener.accept() or { return }
-		mut buffer := []u8{len: 65536}
-		count := conn.read(mut buffer) or { 0 }
-		if count > 0 {
-			status, body := answer(root, buffer[..count].bytestr())
+		request := whole_request(mut conn)
+		if request != '' {
+			status, body := answer(root, request)
 			conn.write_string('HTTP/1.1 ${status} Whatever\r\nContent-Length: ${body.len}\r\nConnection: close\r\n\r\n${body}') or {}
 		}
 		conn.close() or {}
 	}
+}
+
+// whole_request reads the body too, which drc sends apart. Closing before it arrives
+// would make drc fail.
+fn whole_request(mut conn unix.StreamConn) string {
+	mut buffer := []u8{len: 65536}
+	mut request := ''
+	for {
+		length := request.all_after('Content-Length: ').int()
+		if request.contains('\r\n\r\n') && request.all_after('\r\n\r\n').len >= length {
+			return request
+		}
+		count := conn.read(mut buffer) or { return '' }
+		if count == 0 {
+			return ''
+		}
+		request += buffer[..count].bytestr()
+	}
+	return ''
 }
 
 fn answer(root string, request string) (int, string) {
