@@ -16,6 +16,12 @@ struct PortFailure {
 	reason    string
 }
 
+// concerns tells whether a command on a container has to speak of the failure. Those
+// of the other containers are left to `status`.
+fn (f PortFailure) concerns(container string) bool {
+	return f.container in ['', container]
+}
+
 // msg says what the failure means for the user.
 fn (f PortFailure) msg() string {
 	if f.container == '' {
@@ -192,13 +198,21 @@ fn (mut a App) reserve_ports(client &engine.Client, name string, ports []int) ! 
 fn (mut a App) record_ports(ports []int) ! {
 	pid := a.state.pid
 	a.reload()!
-	if a.state.pid == pid && a.state.ports != ports {
+	if a.state.pid != 0 && a.state.pid == pid && a.state.ports != ports {
 		a.state.ports = ports
 		a.state.save()!
 	}
 }
 
-// published_lines tells, for `status`, which ports answer on this machine.
+// port_report tells, for `status`, what the containers publish.
+fn (a &App) port_report(client &engine.Client) ![]string {
+	// A port is recorded before it is opened, so an interrupted drc may have left
+	// one that nothing listens on.
+	forwarded := a.state.ports.filter(tunnel.is_open(it))
+	return published_lines(a.host, published_containers(client)!, forwarded)
+}
+
+// published_lines tells which ports answer on this machine.
 fn published_lines(host string, containers []Published, forwarded []int) []string {
 	mut lines := []string{}
 	for container in containers {

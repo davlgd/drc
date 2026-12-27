@@ -25,7 +25,12 @@ fn control_socket(local_socket string) string {
 pub fn forward(host string, local_socket string, port int) ! {
 	mut opened := false
 	for address in [ipv4_loopback, ipv6_loopback] {
-		result := request('forward', host, local_socket, address, port)!
+		mut result := request('forward', host, local_socket, address, port)!
+		if result.exit_code != 0 && bind_error(address, port) == 0 {
+			// Nothing holds the address any more: it may only have been taken for a
+			// moment, by the check of another drc for example.
+			result = request('forward', host, local_socket, address, port)!
+		}
 		if result.exit_code == 0 {
 			opened = true
 			continue

@@ -45,6 +45,11 @@ if [ "$operation" = cancel ]; then
 elif grep -qxF -- "$forward" "$root/busy"; then
 	echo "mux_client_forward: forwarding request failed: Port forwarding failed"
 	exit 255
+elif grep -qxF -- "once $forward" "$root/busy"; then
+	grep -vxF -- "once $forward" "$root/busy" > "$root/still-busy"
+	mv "$root/still-busy" "$root/busy"
+	echo "mux_client_forward: forwarding request failed: Port forwarding failed"
+	exit 255
 elif grep -qxF -- "broken $forward" "$root/busy"; then
 	echo "mux_client_forward: read from master failed"
 	exit 255
@@ -473,6 +478,30 @@ fn test_the_next_command_opens_the_ports_that_an_interrupted_one_left() {
 	})!
 }
 
+fn test_an_address_that_was_busy_for_a_moment_is_opened() {
+	with_host([], fn (host Host, mut app App) ! {
+		host.refuses(['once 127.0.0.1:${web}', 'once [::1]:${web}'])!
+		app.open_port(web)!
+		assert host.open() == both(web)
+	})!
+}
+
+fn test_status_does_not_trust_a_port_that_is_only_recorded() {
+	port, mut listener := taken(.ip, '127.0.0.1')!
+	with_host([port], fn [port, mut listener] (host Host, mut app App) ! {
+		host.runs('drc-a', port)!
+		assert app.port_report(client_of(app))![0].contains(', reachable on localhost here')
+		listener.close()!
+		assert app.port_report(client_of(app))![0].contains('not reachable here')
+	})!
+}
+
+fn test_a_command_only_speaks_of_its_own_container() {
+	failures := [PortFailure{'drc-a', 1, ''}, PortFailure{'drc-b', 2, ''}, PortFailure{'', 3, ''}]
+	// The last one is still open here, whoever had it.
+	assert failures.filter(it.concerns('drc-a')).map(it.port) == [1, 3]
+}
+
 fn test_a_port_that_is_only_recorded_is_not_open() {
 	port, mut listener := taken(.ip, '127.0.0.1')!
 	assert tunnel.is_open(port)
@@ -665,6 +694,8 @@ fn test_ports_are_not_recorded_for_a_tunnel_that_is_closed() {
 		// `down` does not take the lock.
 		mut other := new_app('myhost')!
 		other.forget_tunnel(app.state.pid)!
+		app.record_ports([web])!
+		// The first call has seen that the tunnel is gone.
 		app.record_ports([web])!
 		assert state.load('myhost')!.ports == []
 		assert state.load('myhost')!.pid == 0

@@ -24,7 +24,7 @@ What drc does not do, and what is known to be imperfect. Everything here has bee
 - **Ports are only looked at by `up`, `rm`, `enter`, and whatever opens the tunnel.** When someone else stops a container, the next of these commands closes its ports here. When someone else starts one, its ports are only opened by a command on a container that publishes ports, or with the next tunnel. `status` says which ones answer here.
 - **A port that your ssh configuration forwards for the host cannot be published too.** drc reports it as in use, since the `LocalForward` of the configuration takes it first.
 - **The path of `~/.drc/<host>.sock` is limited to 87 characters**, because ssh needs some more for its control socket. Use a shorter host alias when drc refuses it.
-- **drc opens its own ssh connection**, and does not go through one that your configuration keeps open with `ControlMaster`, except for `enter`. ssh therefore has to connect without asking anything, even while such a connection exists.
+- **drc opens its own ssh connection**, and does not go through one that your configuration keeps open with `ControlMaster`, except for `enter`. ssh therefore has to connect without asking anything, even while such a connection exists. If your configuration has a `LocalForward` for the host, the tunnel cannot open while another ssh session holds that port: close the session, or use a host alias without the `LocalForward`.
 
 ## Not limitations, but worth knowing
 

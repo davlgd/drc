@@ -95,7 +95,7 @@ fn (mut a App) announce_ports(client &engine.Client, name string, own []int) []i
 		eprintln('drc: the published ports are not up to date here: ${err.msg()}')
 		return own
 	}
-	for failure in failures.filter(it.container in ['', name]) {
+	for failure in failures.filter(it.concerns(name)) {
 		eprintln('drc: ${failure.msg()}')
 	}
 	// One that failed may still be recorded, when it could not be closed.
@@ -274,10 +274,7 @@ fn status_action(mut app App, _args []string) !int {
 		return 0
 	}
 	println('engine     ${engine_name(app.state.socket)} ${engine_version}')
-	// A port is recorded before it is opened, so an interrupted drc may have left
-	// one that nothing listens on.
-	forwarded := app.state.ports.filter(tunnel.is_open(it))
-	for line in published_lines(app.host, published_containers(client)!, forwarded) {
+	for line in app.port_report(client)! {
 		println('published  ${line}')
 	}
 	return 0
