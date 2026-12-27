@@ -320,7 +320,7 @@ fn answer(root string, request string) (int, string) {
 		if content.starts_with('running') && !path.contains('force=true') {
 			return 409, '{"message":"cannot remove a running container"}'
 		}
-		if name != identifier && !path.contains('v=true') {
+		if !path.contains('v=true') {
 			return 500, '{"message":"its anonymous volumes would stay"}'
 		}
 		os.rm(file) or {}

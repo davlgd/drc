@@ -21,7 +21,6 @@ What drc does not do, and what is known to be imperfect. Everything here has bee
 - **`cp` out of a container takes a backslash in a name for a directory separator.** V's path functions turn it into a slash. A file named `a\b` lands in `a/b`, and replaces a file already there.
 - **A wedged engine hangs the command.** drc sets no time limit, because it cannot tell a wedged engine from a slow one. `drc down` is the way out.
 - **The published ports of a container are set when it is created**, by the engine. `up --publish` refuses a container that exists without them, and there is no command to add one. This includes the port that drc picks for `--publish :8080`: it does not change afterwards.
-- **`rm` leaves the anonymous volumes of a container on the host.** Many images of services declare one, so what the service wrote there stays after `drc rm`. drc neither lists nor removes them: the command line of the engine does, with `volume ls` and `volume rm`.
 - **drc sets no environment variable in a container.** An image that needs one to start, such as `postgres`, cannot be used with `up --keep-cmd`.
 - **An image whose entrypoint refuses the command of drc does not last.** drc keeps the entrypoint, so `alpine/git` runs `git tail -f /dev/null` and ends at once, whereas `up` says that it is ready. `ls` shows it as stopped.
 - **`up --keep-cmd` only watches the command for a second.** `ready` does not mean that the service answers yet, nor that it will last: ask the service itself, or read `running` in `ls --json`.

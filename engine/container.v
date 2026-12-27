@@ -174,9 +174,11 @@ pub fn (c &Client) image_command(reference string) ![]string {
 	return json2.decode[ImageBody](response.body.bytestr())!.config.cmd or { []string{} }
 }
 
-// remove_container deletes a container, stopping it first if needed.
+// remove_container deletes a container, stopping it first if needed. Its anonymous
+// volumes go with it, since nothing else leads to them. The engine keeps the named ones,
+// and those that another container uses.
 pub fn (c &Client) remove_container(name string) ! {
-	c.do(method: 'DELETE', path: '/containers/${escape(name)}?force=true') or {
+	c.do(method: 'DELETE', path: '/containers/${escape(name)}?force=true&v=true') or {
 		return error('removing ${name}: ${err.msg()}')
 	}
 }
