@@ -128,8 +128,16 @@ fn test_a_new_destination_takes_the_shape_of_the_archive() {
 	assert extract(archive_of([], 'name')!, file) == ''
 	assert os.read_file(file)! == 'payload'
 
+	// With a slash, it can only be a directory.
+	below := os.join_path(root, 'below')
+	assert extract(archive_of([], 'name')!, below + '/') == ''
+	assert os.read_file(os.join_path(below, 'name'))! == 'payload'
+
 	mut writer := ustar.new_writer()
 	writer.add_dir('name', 0o755)!
+	inside := os.join_path(root, 'inside')
+	assert extract(writer.bytes(), inside + '/') == ''
+	assert os.ls(inside)! == ['name']
 	empty := os.join_path(root, 'empty')
 	assert extract(writer.bytes(), empty) == ''
 	assert os.ls(empty)! == []
