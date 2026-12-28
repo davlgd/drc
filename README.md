@@ -116,6 +116,8 @@ $ drc rm
 drc-gnu removed
 ```
 
+Give each run a different name: `up` reuses a container that exists, and `rm` removes it for everyone.
+
 ### Reach a port of the container
 
 `--publish` makes a port of the container answer on your `localhost`:
