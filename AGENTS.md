@@ -22,17 +22,17 @@ v -prod . -o drc      # v test does not compile the command tree
 
 ## Trying it on a real host
 
-Only use a host your owner gave you for this. Give drc its own state instead of sharing the `~/.drc` of your owner, and its own container, and always clean up, even after a failure. Run it all in one shell: with `DRC_HOME` unset, drc would write its state in the current directory.
+Only use a host your owner gave you for this. Give drc its own state instead of sharing the `~/.drc` of your owner, and its own container, and always clean up, even after a failure. The state of drc follows `HOME`. Run it all in one shell: with `scratch` unset, drc would write its state in the current directory. `scratch` is in `/tmp` because the path of a socket is limited to 87 characters, and its random end makes the name of the container unique.
 
 ```bash
-export DRC_HOST=myhost           # the one you were given
-export DRC_HOME=$(mktemp -d /tmp/drc.XXXXXX)    # short: the path of a socket is limited to 87 characters
-export DRC_CONTAINER="agent-${DRC_HOME##*.}"  # the random end of DRC_HOME
-HOME=$DRC_HOME ./drc up alpine
-HOME=$DRC_HOME ./drc x cat /etc/alpine-release </dev/null
-HOME=$DRC_HOME ./drc rm
-HOME=$DRC_HOME ./drc down
-rm -r "$DRC_HOME"
+scratch=$(mktemp -d /tmp/drc.XXXXXX)
+export DRC_HOST=myhost
+export DRC_CONTAINER="agent-${scratch##*.}"
+HOME=$scratch ./drc up alpine
+HOME=$scratch ./drc x cat /etc/alpine-release </dev/null
+HOME=$scratch ./drc rm
+HOME=$scratch ./drc down
+rm -r "$scratch"
 ```
 
 Redirect standard input from `/dev/null` for `x` and `sh`: drc forwards it when it is not a terminal, and a command that reads it waits for it to close. Put a timeout on commands, since a wedged engine hangs drc.
