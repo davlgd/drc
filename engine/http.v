@@ -345,13 +345,19 @@ fn (c &Client) receive(request Request, mut body io.Writer) !int {
 		conn.close() or {}
 	}
 
-	send(mut conn, request)!
+	send(mut conn, request) or {
+		// The engine may refuse a large body without reading it all. Its answer then
+		// says more than the connection that it closed.
+		unsent := err
+		if refusal := refusal_from(mut conn) {
+			return refusal
+		}
+		return unsent
+	}
 	mut reader := new_reader(mut conn)
 	status, headers := reader.read_head()!
 	if status >= 400 {
-		mut problem := &Body{}
-		reader.read_body(headers, mut problem)!
-		return api_error(status, problem.content)
+		return reader.read_error(status, headers)!
 	}
 	// These two never carry a body, whatever the headers say (RFC 9112, 6.3).
 	// Reading one would wait for the engine to close the connection.
@@ -359,6 +365,22 @@ fn (c &Client) receive(request Request, mut body io.Writer) !int {
 		reader.read_body(headers, mut body)!
 	}
 	return status
+}
+
+// refusal_from reads the error that the engine answered, if there is one.
+fn refusal_from(mut conn unix.StreamConn) ?ApiError {
+	mut reader := new_reader(mut conn)
+	status, headers := reader.read_head() or { return none }
+	if status < 400 {
+		return none
+	}
+	return reader.read_error(status, headers) or { return none }
+}
+
+fn (mut r Reader) read_error(status int, headers map[string]string) !ApiError {
+	mut problem := &Body{}
+	r.read_body(headers, mut problem)!
+	return api_error(status, problem.content)
 }
 
 // int_min is spelled out rather than imported: pulling in `math` for a
