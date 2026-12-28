@@ -1,81 +1,76 @@
-# Disposable infrastructure for AI agents
+# drc for AI agents
 
-This is the case drc was built for. An agent that writes code needs somewhere to run it that is not your laptop.
+drc runs commands in a container on a remote host. What you install or break there does not touch this machine. `drc help agents` prints this page for the version that you use.
 
-A place to compile against another distribution, install a package tree it should not install on your machine, run a test suite as root, or try something it is not sure about.
+## Your own container
 
-Everything an agent needs from such a place, this tool gives it, and gives it in the shape an agent can consume.
+Ask which host to use if nobody told you. Then choose a container name that nobody else uses, and give both before each command:
 
-## A container in a third of a second
-
-About a third of a second for `up` when the image is already on the host, and roughly 200 ms for each command afterwards. `up` takes a second more, every time, for a container created with `--keep-cmd`, to see whether its command lasts.
-
-That second figure is dominated by the engine's own `exec`, which costs the same when measured directly on the host. A bare API round trip is an order of magnitude cheaper, so the transport itself adds only tens of milliseconds.
-
-Fast enough that an agent can create a container per task and throw it away, rather than accumulating state it has to reason about.
-
-## A container of its own
-
-By default, commands go to the session container of the host, which any `up` can move. Two agents working on the same host would send commands to each other's container.
-
-Setting `DRC_CONTAINER` once avoids it. `up`, `x`, `sh`, `cp`, `enter` and `rm` then all act on that container, whatever the others do:
-
-```console
-$ export DRC_HOST=myhost DRC_CONTAINER=task-42
-$ drc up debian
-drc-task-42 (docker.io/library/debian) ready on myhost
-$ drc x make test
-$ drc rm
+```bash
+drc --host myhost --container task-x7k2 up debian
+drc --host myhost --container task-x7k2 x cat /etc/os-release </dev/null
+drc --host myhost --container task-x7k2 rm
 ```
 
-An agent whose commands each start in a new shell passes `--host myhost --container task-42` before the verb of each one instead. Both are needed: without `--host`, the command goes to the remembered host, which another client may have changed.
+- `task-x7k2` is an example: make up your own. `up` reuses a container that exists, even if it belongs to somebody else.
+- Without `--container`, you work in the session container, which everybody shares.
+- If your shell keeps its variables, set `DRC_HOST` and `DRC_CONTAINER` instead. The next examples suppose that you did.
+- At the end, `rm` deletes the container and its files. Only remove your own.
 
-## Faithful arguments
+## Run a command
 
-An agent composes commands programmatically, from strings it did not write. A tool that lets a remote shell re-parse them will eventually corrupt one — silently — and the agent will reason on the result.
+- **`drc x <command> [arguments]`** passes the arguments as they are, without a shell.
+- **`drc sh '<line>'`** runs a shell line, for a pipe, a variable or `&&`. Use single quotes, or your own shell changes the line first.
+- **Directory:** each command starts in the one of the image, often `/`. Go elsewhere in the line, as in `drc sh 'cd /work/project && make test' </dev/null`.
+- **Tools:** images are minimal. Install what you need first, as in `drc sh 'apt-get update && apt-get install -y make' </dev/null`.
+- **Exit code:** the one of the command, or `125` when drc fails. It then says why on stderr. The command may have run: check first. For an unknown program, Docker gives `126`.
+- **Input:** add `</dev/null` when you send none. Otherwise, a command that reads its input may wait forever.
+- **Time limit:** drc has none, and hangs if the engine does. Set one in the container, as in `drc x timeout 600 <command> </dev/null`, and a longer one on drc.
+- **Interruption:** stopping drc, with a signal or a timeout, does not stop the command in the container. The code that your shell reports, such as `143`, is then not the one of the command.
 
-```console
-$ drc x printf '%s\n' 'a b' 'e$F' '$(hostname)' 'back\slash'
-a b
-e$F
-$(hostname)
-back\slash
+## Run a long command
+
+Start it in the background, with its output and its exit code in files:
+
+```bash
+drc sh ': >/tmp/job.rc; (cd /work/project && make test; echo $? >/tmp/job.rc) </dev/null >/tmp/job.log 2>&1 &'
+drc x cat /tmp/job.rc
+drc x tail -n 40 /tmp/job.log
 ```
 
-Every one of those arrives as written, because the argument vector travels as a list over the API and no shell ever sees it.
+`job.rc` stays empty while the command runs. It also does if the container stopped meanwhile: the command is then lost, and `up` does not resume it. `drc ls` says since when the container runs.
 
-## Separated streams and a real exit code
+For a second command at once, use other names.
 
-This is how an agent decides what happened. A tool that merges stdout and stderr, or that returns its own status instead of the command's, makes every decision downstream unreliable.
+## Copy files
 
-```console
-$ drc sh 'echo OUT; echo ERR >&2; exit 42'
-OUT
-ERR
-$ echo $?
-42
+`cp` copies into a directory that exists. This one creates `/work/project`:
+
+```bash
+drc x mkdir -p /work
+drc cp ./project :/work
+drc cp :/work/project/report.txt ./
 ```
 
-When drc itself fails, wrong usage included, `x` and `sh` exit with `125` and say why on stderr. The command may have run, or still be running: check before you run it again. Another code comes from the command, or from the engine when it cannot start it.
+It sends all, even `.git`, but skips symlinks, which breaks `node_modules`. Coming back, it drops them and the executable bit, silently. An archive keeps both:
 
-## An output made to be parsed
+```bash
+COPYFILE_DISABLE=1 tar -C project --exclude .git --exclude node_modules -cf - . | drc sh 'mkdir -p /work/project && tar -xof - -C /work/project'
+```
 
-`drc ls --json` gives the name, image, state and ports of the containers as one JSON document, and `drc status --json` those of the session and the selected one, so an agent does not have to read columns. The [reference](reference.md#json-output) describes the keys.
+Its exit code ignores the first `tar`: if it printed an error, the copy is incomplete.
 
-## Nothing to provision
+Copy again after each change. Neither way deletes in the container a file that you deleted here.
 
-An agent can be handed the binary and be productive. About a megabyte of it, where the container CLIs it replaces are tens of megabytes each.
+Copies into it keep dates, so `make` misses a file older than its last build, such as a restored one: run `make -B`.
 
-There is no local container runtime to install, no daemon to start, no configuration file to write. The remote host needs a container engine and an SSH login, which it either has or does not — `doctor` says which in one command.
+## Come back later
 
-## A blast radius that stops at the container
+`drc ls` lists the containers. One that has stopped keeps its files, and `up` with the same image and the same name starts it again.
 
-The code an agent writes runs on a machine that is not the one holding your keys, your source tree and your browser sessions. Inside that machine it runs in a container, and `rm` ends it.
+## When it fails
 
-Worth knowing: reaching the engine socket means being able to create containers on that host, and a container can be given mounts. Point drc at a host you are willing to lose, not at your production server.
-
-[design.md](design.md) explains what the forwarded socket grants, and why it is a socket file rather than a port.
-
-## The same properties serve scripts
-
-None of this is specific to agents. A CI job or a shell script benefits from the same faithfulness. Agents are simply the users least able to recover from a tool that lies about what happened.
+- `drc --host myhost doctor` checks the host. It takes no `--container`.
+- `drc help <command>` explains a command.
+- drc keeps its state in `~/.drc`. If you cannot write there, set `HOME` to a directory of your own with a short path. Then run `drc down` at the end, to close your connection.
+- With the usual `HOME`, do not run `drc down`: it cuts off the commands of all the shells.

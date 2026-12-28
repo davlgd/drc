@@ -162,7 +162,7 @@ The image has to start without settings, since drc cannot set environment variab
 
 - [Reference](docs/reference.md): every option, the ports, the JSON output and the exit codes
 - [Known limitations](docs/limitations.md): what drc does not do, or not well
-- [drc for AI agents](docs/agents.md): how an agent can use it, and what to watch
+- [drc for AI agents](docs/agents.md): instructions for an agent, also printed by `drc help agents`
 - [How it works](docs/design.md): the tunnel, the socket and the files in `~/.drc`
 - [Changelog](CHANGELOG.md): what each version changes, and what may affect your scripts
 

@@ -3,7 +3,7 @@
 V 0.5.3 or later. No dependencies to fetch.
 
 ```bash
-v .              # debug build
+v .              # debug build, which needs the sources for `drc help agents`
 v -prod .        # optimised build
 v test .
 v fmt -verify . && v vet .
@@ -33,15 +33,15 @@ On `main`, it looks at all that changed since the last commit that passed.
 
 - A change to a Markdown file, or to the settings of these checks, starts the Markdown checks.
 - So does a file that is deleted or renamed, since a link may lead to it.
-- A change to any other file starts the code checks.
+- A change to any other file starts the code checks. So does `docs/agents.md`, which `drc help agents` prints.
 - A change to `ci.yml` starts everything, and so does a change that GitHub cannot list.
 
 The checks are:
 
 - **Markdown:** [markdownlint](https://github.com/DavidAnson/markdownlint) for the syntax, and [Better README](https://github.com/davlgd/better-readme) for the links and the content
 - **Code:** formatting, vetting, tests and an optimised build, on Linux and macOS, with the latest V
-- **Binary:** it refuses a wrong command, host or container, takes a selected container into account, and has the right exit codes
-- **Oldest version:** the tests and the build, with V 0.5.3
+- **Binary:** it refuses a wrong command, host or container, follows a selected container, has the right exit codes, and holds the page for agents
+- **Oldest version:** the tests, the build and the page for agents, with V 0.5.3
 
 To check the Markdown files yourself, clone Better README next to this repository, at the `COMMIT` that `ci.yml` gives:
 
