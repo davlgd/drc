@@ -20,6 +20,7 @@ What drc does not do, and what is known to be imperfect. Everything here has bee
 
   The writer in `ustar/` is correct: archives it produces are read without complaint by GNU tar, bsdtar, Python's `tarfile` and Go's `archive/tar`.
 - **`cp` out of a container takes a backslash in a name for a directory separator.** V's path functions turn it into a slash. A file named `a\b` lands in `a/b`, and replaces a file already there.
+- **Stopping drc does not stop the command.** After Ctrl-C, or when the connection is lost, what `x` or `sh` started goes on in the container.
 - **A wedged engine hangs the command.** drc sets no time limit, because it cannot tell a wedged engine from a slow one. `drc down` is the way out.
 - **The published ports of a container are set when it is created**, by the engine. `up --publish` refuses a container that exists without them, and there is no command to add one. This includes the port that drc picks for `--publish :8080`: it does not change afterwards.
 - **drc sets no environment variable in a container.** An image that needs one to start, such as `postgres`, cannot be used with `up --keep-cmd`.
@@ -35,5 +36,5 @@ What drc does not do, and what is known to be imperfect. Everything here has bee
 
 ## Not limitations, but worth knowing
 
-- **Reaching `/var/run/docker.sock` is as good as being root on the host.** A privileged container can mount its whole filesystem. `doctor` says so when that is the socket it found. The rootless Podman and Docker sockets grant their owner's containers and nothing more.
+- **Reaching `/var/run/docker.sock` is as good as being root on the host.** A privileged container can mount its whole filesystem. `doctor` says so when that is the socket it found. The rootless Podman and Docker sockets grant their owner's containers and nothing more. Give an agent a host that you are willing to lose, not your production server.
 - **The forwarded socket lives in `~/.drc`, mode 0700.** Anything running as you on your machine can reach the remote engine through it. That is the same trust boundary as your SSH key.
