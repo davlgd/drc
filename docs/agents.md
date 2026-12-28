@@ -23,7 +23,7 @@ drc --host myhost --container task-x7k2 rm
 - **`drc sh '<line>'`** runs a shell line, for a pipe, a variable or `&&`. Use single quotes, or your own shell changes the line first.
 - **Directory:** each command starts in the one of the image, often `/`. Go elsewhere in the line, as in `drc sh 'cd /work/project && make test' </dev/null`.
 - **Tools:** images are minimal. Install what you need first, as in `drc sh 'apt-get update && apt-get install -y make' </dev/null`.
-- **Exit code:** the one of the command, or `125` when drc fails. It then says why on stderr. The command may have run: check first. For an unknown program, Docker gives `126`.
+- **Exit code:** the one of the command, or `125` when drc fails. It then says why on stderr. The command may have run: check first. For an unknown program, it is `126` or `127`.
 - **Input:** add `</dev/null` when you send none. Otherwise, a command that reads its input may wait forever.
 - **Time limit:** drc has none, and hangs if the engine does. Set one in the container, as in `drc x timeout 600 <command> </dev/null`, and a longer one on drc.
 - **Interruption:** stopping drc, with a signal or a timeout, does not stop the command in the container. `124`, `130`, `137` or `143` can mean that, or a limit inside it: check what runs.
@@ -44,7 +44,7 @@ For a second command at once, use other names.
 
 ## Copy files
 
-`cp` copies into a directory that exists. This one creates `/work/project`:
+`cp` copies into a directory that exists, and never renames. This one creates `/work/project`:
 
 ```bash
 drc x mkdir -p /work
@@ -60,7 +60,7 @@ COPYFILE_DISABLE=1 tar -C project --exclude .git --exclude node_modules -cf - . 
 
 Its exit code ignores the first `tar`: if it printed an error, the copy is incomplete.
 
-Copy again after each change. Neither way deletes in the container a file that you deleted here.
+Copy again after each change. Files that you delete here stay in the container.
 
 Copies into it keep dates, so `make` misses a file older than its last build, such as a restored one: run `make -B`.
 
