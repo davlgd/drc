@@ -152,6 +152,17 @@ The image has to start without settings, since drc cannot set environment variab
 - **Input:** redirected input reaches the command, as in `cat script.sh | drc x sh`
 - **JSON:** `ls --json` describes the containers, and `status --json` the tunnel and the current one
 
+### Let an AI agent use it
+
+Tell the agent that drc is there, and on which host. Paste this in the `AGENTS.md` or `CLAUDE.md` of your project:
+
+```markdown
+To run Linux commands away from this machine, use `drc` on the host `myhost`.
+Read `drc help agents` first, or `drc help` if it does not know `agents`.
+```
+
+For all your projects at once, copy [skills/drc](skills/drc) to the skills of your agent, such as `~/.claude/skills/`. The skill names no host: the agent asks you for it, unless its own instructions give one.
+
 ## Troubleshooting
 
 - **`ssh did not forward …`:** read what ssh says after it, then [check the connection](docs/reference.md#connection-to-the-host)

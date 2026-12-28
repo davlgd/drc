@@ -20,6 +20,7 @@ Run `v -prod .` as well as `v test .` before pushing: the tests exercise the pur
 | `tunnel/` | the ssh child process, the forwarded socket and ports, and the sweep that reclaims tunnels a lost state file left behind |
 | `state/` | what is remembered between invocations, in `~/.drc` |
 | `ustar/` | a tar writer, because V's `archive.tar` reads archives but does not write them |
+| `skills/` | a skill that tells coding agents when to use drc, and to run `drc help agents` for the rest |
 
 ## Notes for contributors
 
