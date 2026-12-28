@@ -17,6 +17,7 @@ v -prod . -o drc      # v test does not compile the command tree
 
 - Test each behaviour you change, and make sure the test fails without the change. Unit tests need neither SSH nor an engine: extract the decision into a pure function rather than leaving it untested.
 - Update what the change makes wrong: `README.md`, `docs/`, the help text in `main.v`, and `docs/limitations.md` when a limitation appears or goes away.
+- After a change to a Markdown file, run the [checks of these files](docs/development.md#ci) too.
 - Do not bump the version, tag or publish a release unless asked.
 
 ## Trying it on a real host
