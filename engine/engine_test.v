@@ -130,6 +130,8 @@ fn test_the_command_of_the_image_is_kept_by_not_asking_for_any() {
 		body := '{"State":{"Running":true},"Config":{"Image":"alpine","Cmd":${command}},"HostConfig":{}}'
 		assert decode_creation(body)!.cmd == expected
 	}
+	// The key itself is optional in the configuration of an image.
+	assert decode_creation('{"Config":{"Image":"alpine"},"HostConfig":{}}')!.cmd == []string{}
 }
 
 fn test_a_container_that_does_not_run_is_told_from_the_others() {

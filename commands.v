@@ -96,7 +96,7 @@ fn (mut a App) start(mut client engine.Client, name string, image string, asked 
 	}
 	a.restart(client, existing.id, name) or {
 		if engine.is_not_found(err) {
-			return error('${name} was removed by someone else before it could start: run the same command again')
+			return error('${name} was removed by someone else before it could start: run the same command again (${err.msg()})')
 		}
 		return err
 	}
@@ -199,7 +199,7 @@ fn (mut a App) create(mut client engine.Client, name string, image string, asked
 		// By its identifier: another client may have replaced it under the same name.
 		client.start_container(id, name) or {
 			if engine.is_not_found(err) {
-				return error('${name} was removed by someone else before it could start: run the same command again')
+				return error('${name} was removed by someone else before it could start: run the same command again (${err.msg()})')
 			}
 			if !engine.is_port_taken(err) {
 				return error('${err.msg()} (${name} was created but may not be running: ${removal(a.host, name)} removes it, to try again with something else)')

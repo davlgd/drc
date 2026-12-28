@@ -1479,25 +1479,31 @@ fn test_a_slow_answer_is_not_the_last_look() {
 
 fn test_up_does_not_take_another_container_for_the_one_it_started() {
 	// Replaced while drc watches it.
-	with_host([], fn (host Host, mut app App) ! {
-		app.state.container = 'drc-before'
-		app.state.save()!
-		app.keep_cmd = true
-		other := spawn fn (host Host) ! {
-			path := os.join_path(host.root, 'containers', 'drc-a')
-			for !(os.read_file(path) or { '' }).starts_with('running') {
-				time.sleep(10 * time.millisecond)
+	for exists in [false, true] {
+		with_host([], fn [exists] (host Host, mut app App) ! {
+			if exists {
+				host.has('drc-a', 'exited')!
+				os.write_file(os.join_path(host.root, 'commands', 'drc-a'), own_command(host.root))!
 			}
-			os.write_file(os.join_path(host.root, 'replaced'), '')!
-		}(host)
-		message := failure_of(fn [mut app] () ! {
-			up_action(mut app, ['alpine', 'a'])!
-		})
-		other.wait()!
-		assert message.contains('No such container'), message
-		assert message.contains('drc-a was started, but its command may not last: run the same command again'), message
-		assert state.load('myhost')!.container == 'drc-before'
-	})!
+			app.state.container = 'drc-before'
+			app.state.save()!
+			app.keep_cmd = true
+			other := spawn fn (host Host) ! {
+				path := os.join_path(host.root, 'containers', 'drc-a')
+				for !(os.read_file(path) or { '' }).starts_with('running') {
+					time.sleep(10 * time.millisecond)
+				}
+				os.write_file(os.join_path(host.root, 'replaced'), '')!
+			}(host)
+			message := failure_of(fn [mut app] () ! {
+				up_action(mut app, ['alpine', 'a'])!
+			})
+			other.wait()!
+			assert message.contains('No such container'), message
+			assert message.contains('drc-a was started, but its command may not last: run the same command again'), message
+			assert state.load('myhost')!.container == 'drc-before'
+		})!
+	}
 	// Replaced since drc looked at it.
 	with_host([], fn (host Host, mut app App) ! {
 		host.has('drc-a', 'exited')!
@@ -1506,6 +1512,7 @@ fn test_up_does_not_take_another_container_for_the_one_it_started() {
 			up_action(mut app, ['alpine', 'a'])!
 		})
 		assert message.contains('removed by someone else'), message
+		assert message.contains('No such container'), message
 		assert os.read_file(os.join_path(host.root, 'containers', 'drc-a'))!.starts_with('exited')
 	})!
 }
