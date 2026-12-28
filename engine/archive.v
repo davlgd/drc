@@ -56,8 +56,8 @@ fn pack(local_path string) !([]u8, int) {
 }
 
 // copy_from downloads remote_path out of a container. When local_path is an
-// existing directory the content is extracted inside it; otherwise a single
-// file is written to local_path itself.
+// existing directory, or ends with a slash, the content is extracted inside it;
+// otherwise a single file is written to local_path itself.
 pub fn (c &Client) copy_from(container string, remote_path string, local_path string) ! {
 	path := '/containers/${escape(container)}/archive?path=${escape(remote_path)}'
 	mut unpacker := new_unpacker(local_path)!
@@ -108,7 +108,7 @@ fn new_unpacker(destination string) !&Unpacker {
 	// target, the first failure — would be lost.
 	extractor := &Extractor{
 		destination:    destination
-		into_directory: os.is_dir(destination)
+		into_directory: destination.ends_with('/') || os.is_dir(destination)
 		mark:           rand.bytes(8)!.hex()
 	}
 	return &Unpacker{
@@ -293,8 +293,8 @@ struct Extractor {
 	destination string
 mut:
 	// into_directory tells whether entries go below the destination or are the
-	// destination itself. When nothing exists there yet, it depends on whether
-	// a second entry follows the first.
+	// destination itself. When nothing exists there yet, and the destination does
+	// not end with a slash, it depends on whether a second entry follows the first.
 	into_directory bool
 	entries        int
 	first          string
