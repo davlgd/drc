@@ -1,0 +1,6 @@
+{
+  "rules": {
+    "contributing/exists": "info"
+  },
+  "include": ["docs", "CHANGELOG.md", "HANNIBAL.md"]
+}

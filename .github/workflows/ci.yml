@@ -1,13 +1,89 @@
-# Formatting, vetting, tests and an optimised build, on every push.
+# Checks the Markdown files when some change, and the code when anything else does.
 name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 jobs:
+  # Always runs: Hannibal only reviews a commit that has at least one green check.
+  changes:
+    name: Look at what changes
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      markdown: ${{ steps.files.outputs.markdown }}
+      code: ${{ steps.files.outputs.code }}
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # A pull request is compared with its target, the first parent of the commit that
+      # GitHub tests, and main with its last commit that passed: a failure stays visible
+      # until it is fixed. When the files are not known, everything is checked.
+      - name: Files
+        id: files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          base=HEAD^1
+          if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+            base=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --branch main \
+              --event push --status success --limit 1 --json headSha --jq '.[].headSha') || base=
+          fi
+          files=$(git -c core.quotePath=false diff --no-renames --name-only "$base" HEAD) || files=
+          echo "$files"
+          documents='\.md$|^\.(betterreadme\.json|markdownlint\.yaml)$'
+          markdown=true
+          code=true
+          if [ -n "$files" ]; then
+            # A Markdown file may link to a file that is gone.
+            gone=$(git diff --no-renames --diff-filter=D --name-only "$base" HEAD)
+            if [ -z "$gone" ]; then
+              grep -qE "$documents|^\.github/workflows/ci\.yml$" <<< "$files" || markdown=false
+            fi
+            grep -qvE "$documents" <<< "$files" || code=false
+          fi
+          echo "markdown=$markdown" >> "$GITHUB_OUTPUT"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
+  markdown:
+    name: Check the Markdown files
+    needs: changes
+    if: needs.changes.outputs.markdown == 'true'
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: markdownlint
+        run: npx --yes markdownlint-cli2@0.25.0 '**/*.md'
+
+      # GitHub sometimes refuses an anonymous clone, hence the token.
+      - name: Better README
+        if: ${{ !cancelled() }}
+        env:
+          COMMIT: 030fe49f526786d6a08ee5b3353b8d1f8ec5a7eb
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir "$RUNNER_TEMP/better-readme"
+          gh api "repos/davlgd/better-readme/tarball/$COMMIT" |
+            tar -xz --strip-components=1 -C "$RUNNER_TEMP/better-readme"
+          node "$RUNNER_TEMP/better-readme/bin/betterreadme.mjs" --fail-on warning .
+
   check:
     name: Check on ${{ matrix.os }}
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -77,6 +153,8 @@ jobs:
   # with the latest ones, so only what a user needs is checked.
   oldest:
     name: Check with V 0.5.3
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
 
     steps:

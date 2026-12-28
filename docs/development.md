@@ -27,6 +27,24 @@ The command line is built on V's standard `cli` module, in POSIX mode so long fl
 
 ## CI
 
-GitHub Actions runs formatting, vetting, tests and an optimised build on Linux and macOS, against the latest V. It then runs the binary to check that it refuses an unknown command, and a host or a container that is empty, misplaced or invalid, and that a selected container is taken into account. A separate job runs the tests and the build with V 0.5.3, the oldest version supported. Publishing a release builds binaries for linux/x86_64, linux/aarch64 and darwin/arm64, with SHA-256 and SHA-512 sums.
+GitHub Actions checks each pull request, and `main` after each merge.
+
+On `main`, it looks at all that changed since the last commit that passed.
+
+When Markdown files change, it checks them. When any other file changes, it checks the code:
+
+- **Markdown:** [markdownlint](https://github.com/DavidAnson/markdownlint) for the syntax, and [Better README](https://github.com/davlgd/better-readme) for the links and the content
+- **Code:** formatting, vetting, tests and an optimised build, on Linux and macOS, with the latest V
+- **Binary:** it refuses a wrong command, host or container, and takes a selected container into account
+- **Oldest version:** the tests and the build, with V 0.5.3
+
+To check the Markdown files yourself, clone Better README next to this repository, at the `COMMIT` that `ci.yml` gives:
+
+```bash
+npx markdownlint-cli2@0.25.0 '**/*.md'
+node ../better-readme/bin/betterreadme.mjs --fail-on warning .
+```
 
 `v vet` exits 0 even when it prints an error, so the CI step tests its output rather than its status.
+
+Publishing a release builds binaries for linux/x86_64, linux/aarch64 and darwin/arm64, with SHA-256 and SHA-512 sums.
