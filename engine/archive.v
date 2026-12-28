@@ -271,8 +271,10 @@ fn add_entry(mut writer ustar.Writer, path string, name string) !int {
 	if os.is_link(path) {
 		return 1
 	}
+	// Tools such as make compare dates to know what changed since the last copy.
+	mtime := os.file_last_mod_unix(path)
 	if os.is_dir(path) {
-		writer.add_dir(name, executable_mode)!
+		writer.add_dir(name, executable_mode, mtime: mtime)!
 		mut skipped := 0
 		for child in os.ls(path)! {
 			skipped += add_entry(mut writer, os.join_path(path, child), '${name}/${child}')!
@@ -281,7 +283,7 @@ fn add_entry(mut writer ustar.Writer, path string, name string) !int {
 	}
 
 	mode := if os.is_executable(path) { executable_mode } else { file_mode }
-	writer.add_file(name, mode, os.read_bytes(path)!)!
+	writer.add_file(name, mode, os.read_bytes(path)!, mtime: mtime)!
 	return 0
 }
 
