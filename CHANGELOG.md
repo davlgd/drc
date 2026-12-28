@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.3.0
+
+drc is easier and safer to use for coding agents and scripts: a failure of drc no longer looks like one of the command, the errors say what to run next, and `drc help agents` tells the rest.
+
+For AI agents:
+
+- `drc help agents` prints short instructions that match the installed version: a container of one's own, exit codes, long commands, copies. They are also in [docs/agents.md](docs/agents.md).
+- When `AI_AGENT` is set, `up` says on stderr that the container is the shared one, or that it existed already.
+- The README gives a text to paste in the `AGENTS.md` of a project, and `skills/drc` is a skill to copy for all of them.
+
+Errors and help:
+
+- When the container is stopped or does not exist, `x` and `sh` give the command that starts it or creates it. `cp` does it for a directory that is missing, and says when to give the parent instead. `status` has a `note` line for such a container.
+- An unknown command gets the list of the commands.
+- The help gives the exit codes. That of `x`, `sh`, `cp` and `down` says what to expect, with examples for the first three.
+
+Fixes:
+
+- `cp` into a container keeps the dates of the files. They all became 1 January 1970, so `make` could ignore a change and test the old code.
+- A large copy that the engine refuses gives the reason, such as a missing directory, and no longer `sending the request body: net: socket error: 32`.
+- `cp` out of a container creates a local directory that ends with a slash, as in `drc cp :/etc/hostname new/`. The first try failed.
+- An answer of the engine without a valid exit code is an error. It could pass for a success.
+
+What may affect a script that worked with 0.2.0:
+
+- `x` and `sh` exit with `125` instead of `1` when drc itself fails: no container, a lost connection, a wrong option. `1` now only comes from the command. The other commands of drc still exit with `1`.
+- The texts of several errors have changed. Test the exit code instead.
+
 ## 0.2.0
 
 Several containers can now be used at the same time on one host, each with its own ports, and an image can run its own service. After upgrading, run `drc down` once for each host that still has a tunnel opened by 0.1.x, when no command is in progress.
