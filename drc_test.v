@@ -959,3 +959,12 @@ fn test_the_page_for_agents_only_holds_commands_that_drc_accepts() {
 	// An agent reads all of it each time.
 	assert page.len < 4000
 }
+
+fn test_only_some_values_stand_for_an_agent() {
+	for value in ['', ' ', '0', 'false', 'No', 'OFF'] {
+		assert !is_agent(value), value
+	}
+	for value in ['1', 'true', 'some-agent_1.2'] {
+		assert is_agent(value), value
+	}
+}

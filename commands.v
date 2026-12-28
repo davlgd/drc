@@ -45,6 +45,9 @@ fn up_action(mut app App, args []string) !int {
 	for note in up_notes(app.selection, name, previous, app.host, resolve_host('')) {
 		eprintln('drc: ${note}')
 	}
+	if app.selection.name == '' && is_agent(os.getenv(agent_variable)) {
+		eprintln('drc: ${shared_note(name, app.host)}')
+	}
 
 	// The ports asked for are part of what `up` promises.
 	silent := app.announce_ports(client, name, host_ports(own))
@@ -88,6 +91,10 @@ fn (mut a App) start(mut client engine.Client, name string, image string, asked 
 		a.check_command(client, name, existing)!
 	}
 	ports := a.existing_ports(name, asked, existing.ports)!
+	// Said before what may fail, since the errors tell how to remove the container.
+	if is_agent(os.getenv(agent_variable)) {
+		eprintln('drc: ${existed_note(name)}')
+	}
 	a.reserve_ports(client, name, ports) or {
 		if ports.any(it.host !in a.state.ports && (tunnel.is_open(it.host) || tunnel.is_answered(it.host))) {
 			return error('${err.msg()} (free that port here, or remove the container and what it holds with ${removal(a.host, name)})')
@@ -261,6 +268,25 @@ fn up_notes(selection Selection, name string, session string, host string, defau
 		notes << 'commands still go to ${default_host} by default: for ${host}, pass --host or set DRC_HOST'
 	}
 	return notes
+}
+
+// agent_variable is set by coding agents, and by those who run them. drc does not look
+// for each agent by its own variables, and never prints the value.
+const agent_variable = 'AI_AGENT'
+
+// is_agent tells whether a value of this variable stands for an agent.
+fn is_agent(value string) bool {
+	return value.trim_space().to_lower() !in ['', '0', 'false', 'no', 'off']
+}
+
+// An agent is told what it may not expect of its container. A person knows it, and would
+// not want to read it each time.
+fn shared_note(name string, host string) string {
+	return '${name} is now the session container of ${host}, which is shared: others may change or remove it, or make your next commands go to another one. `drc help agents` tells how to have your own'
+}
+
+fn existed_note(name string) string {
+	return '${name} existed already, with what was done in it before: if it is not yours, choose another name'
 }
 
 // exec_action runs a command in the target container, arguments untouched.
