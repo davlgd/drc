@@ -854,6 +854,7 @@ fn test_a_failure_of_drc_is_not_taken_for_one_of_the_command() {
 		['delete'],
 		['delete', 'x'],
 		['--host', 'myhost', 'run', 'x'],
+		['--host=myhost', 'delete', 'x'],
 		['help', 'x'],
 		[]string{},
 	] {

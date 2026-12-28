@@ -56,7 +56,7 @@ $ echo $?
 42
 ```
 
-When drc itself fails, wrong usage included, `x` and `sh` exit with `125` and say why on stderr. Another code comes from the command, or from the engine when it cannot start it.
+When drc itself fails, wrong usage included, `x` and `sh` exit with `125` and say why on stderr. The command may have run, or still be running: check before you run it again. Another code comes from the command, or from the engine when it cannot start it.
 
 ## An output made to be parsed
 

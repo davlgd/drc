@@ -149,7 +149,10 @@ jobs:
             shift
             status=0
             HOME=$RUNNER_TEMP ./drc "$@" || status=$?
-            test "$status" = "$expected"
+            if [ "$status" != "$expected" ]; then
+              echo "drc $* exited with $status instead of $expected"
+              return 1
+            fi
           }
           code 125 x true
           code 125 exec true

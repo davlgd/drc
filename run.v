@@ -344,7 +344,8 @@ fn failure_code(arguments []string) int {
 	words := verbs()
 	index := verb_index(arguments) or { arguments.len }
 	mut verb := arguments[index] or { '' }
-	if verb !in words && index > 0 && arguments[index - 1].starts_with('-') {
+	if verb !in words && index > 0 && arguments[index - 1].starts_with('-')
+		&& !is_global_flag(arguments[index - 1]) {
 		// The value of a mistyped flag, as in `drc --hots myhost x ls`.
 		verb = arguments[index..].filter(it in words)[0] or { '' }
 	}

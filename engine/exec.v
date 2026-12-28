@@ -227,5 +227,12 @@ fn decode_exit_code(body string) !int {
 	if inspected.running {
 		return error('the command is still running: its output stream ended early')
 	}
-	return inspected.exit_code or { return error('the engine did not give the exit code of the command') }
+	code := inspected.exit_code or {
+		return error('the engine did not give the exit code of the command')
+	}
+	// A process only has 8 bits for it: 256 would pass for a success.
+	if code < 0 || code > 255 {
+		return error('the engine gave an impossible exit code: ${code}')
+	}
+	return code
 }
