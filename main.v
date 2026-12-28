@@ -38,14 +38,21 @@ them: stdout and stderr stay apart, and exit codes come back intact.'
 		sort_commands: false
 		examples:      [
 			'drc --host myhost up alpine',
+			'drc up --publish 8080 alpine',
 			'drc x cat /etc/os-release',
 			'drc sh "apk add --quiet curl && curl -sI example.com | head -1"',
 			'drc cp ./build.sh :/tmp/',
 			'drc cp :/tmp/report.txt ./',
 			'drc --container gnu x cat /etc/os-release',
+			'drc ls --json',
 			'echo "print(1)" | drc x sh -c "cat > /tmp/one.py"',
 		]
-		learn_more:    'Choosing the host, in order of precedence:
+		learn_more:    'AI agents: `drc help agents` prints short instructions for this version.
+
+Exit codes: `x` and `sh` return the one of the command, or 125 when drc fails.
+The other commands return 1 when drc fails.
+
+Choosing the host, in order of precedence:
   --host <ssh-host>        for this invocation (also -H, --host=<host>)
   DRC_HOST       for this shell
   last `drc up`  remembered in ~/.drc/current-host
@@ -55,13 +62,12 @@ Choosing the container, in order of precedence:
   DRC_CONTAINER  for this shell
   last `drc up`  the session, shared by everything that uses the host
 
-With one of the first two, `up` leaves the session as it is, only remembers the
-host when none is yet. `down` and `doctor` act on the whole host and do not take
-`--container`.
+With one of the first two, `up` leaves the session as it is, and the remembered
+host too if there is one. `down` and `doctor` act on the whole host and do not
+take `--container`.
 
-Both flags come before the operands. They may sit either side of the verb,
-except for `x` (or `exec`) and `sh`: those two forward every argument to the
-container, `--host` included, so they have to come before the verb there.
+Put both flags right after `drc`: `x` and `sh` forward all that follows them to
+the container.
 
 Distributions:
   alpine, debian, ubuntu, fedora, rockylinux and any other Docker Hub
@@ -69,9 +75,8 @@ Distributions:
   you; or give a full reference such as ghcr.io/owner/image:tag.
 
 The host needs SSH access and a container engine socket: rootless Podman,
-rootless Docker, or /var/run/docker.sock. Run `drc doctor`
-when something does not work: it checks the prerequisites in order and says
-what to fix.'
+rootless Docker, or /var/run/docker.sock. When something does not work,
+`drc doctor` says what to fix.'
 	}
 
 	drc.add_flag(Flag{
@@ -139,6 +144,20 @@ what to fix.'
 			alias:         'exec'
 			usage:         '<command> [arguments...]'
 			description:   '<command>... — run it in the container, verbatim'
+			examples:      [
+				'drc x make test </dev/null',
+				'drc x tail -n 40 /tmp/job.log',
+			]
+			learn_more:    'The command gets its arguments as they are, without a shell: use `drc sh` for a
+pipe, a variable or a redirection in the container.
+
+The exit code is the one of the command, or 125 when drc fails. The result of
+the command is then not known.
+
+An input that is not a terminal goes to the command. Add </dev/null when there is
+none to send, or a command that reads it may wait forever.
+
+Stopping drc does not stop the command in the container.'
 			// Everything after `x` belongs to the container, flags included.
 			disable_flags: true
 			execute:       fn (cmd Command) ! {
@@ -149,6 +168,20 @@ what to fix.'
 			name:          'sh'
 			usage:         "'<shell line>'"
 			description:   "'<line>' — run one quoted shell line in it"
+			examples:      [
+				"drc sh 'cd /work/project && make test' </dev/null",
+				"drc sh 'cat > /tmp/one.py' < one.py",
+			]
+			learn_more:    'The line is a single argument. Between single quotes, your own shell leaves it
+as it is.
+
+The exit code is the one of the command, or 125 when drc fails. The result of
+the command is then not known.
+
+An input that is not a terminal goes to the command. Add </dev/null when there is
+none to send, or a command that reads it may wait forever.
+
+Stopping drc does not stop the command in the container.'
 			disable_flags: true
 			execute:       fn (cmd Command) ! {
 				dispatch(cmd, 1, 1, shell_action)
@@ -158,6 +191,19 @@ what to fix.'
 			name:        'cp'
 			usage:       '<source> <destination>'
 			description: '<src> <dst> — copy; ":" marks the container side'
+			examples:    [
+				'drc cp ./project :/work',
+				'drc cp :/work/project/report.txt ./',
+			]
+			learn_more:  'Into the container, the destination is a directory that exists: the first
+example creates /work/project. Symlinks are skipped, and drc says how many.
+
+Out of it, symlinks and other hard links are skipped without a word, and files
+lose their executable bit and their date. An archive keeps them all:
+  drc x tar -C /work -cf - project </dev/null | tar -xf -
+
+Its exit code ignores drc and the first `tar`: if one of them printed an error,
+the copy is incomplete.'
 			execute:     fn (cmd Command) ! {
 				dispatch(cmd, 2, 2, copy_action)
 			}
@@ -182,6 +228,10 @@ what to fix.'
 		Command{
 			name:        'down'
 			description: 'close the SSH tunnels to the host, keeping containers'
+			learn_more:  'This cuts off the drc commands in progress on the host, in all your shells, and
+the published ports. Only `enter` goes on, since it has its own connection. The
+containers keep running, with the commands in them. The next command that needs
+the host opens a new tunnel.'
 			execute:     fn (cmd Command) ! {
 				dispatch(cmd, 0, 0, down_action)
 			}
