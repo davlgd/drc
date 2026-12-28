@@ -341,6 +341,55 @@ fn container_name(reference string) !string {
 	}
 }
 
+// not_ready says why a container cannot run a command, and what to do about it. It
+// says nothing when the container runs, or when the engine does not tell.
+fn (a &App) not_ready(client &engine.Client, name string) ?string {
+	reason := a.obstacle(client, name) or { return none }
+	return if reason == '' { none } else { reason }
+}
+
+// obstacle is what prevents a container from running a command, or nothing. It fails when
+// the engine does not tell.
+fn (a &App) obstacle(client &engine.Client, name string) !string {
+	creation := client.container_creation(name)!
+	if !creation.exists {
+		return a.missing(name)
+	}
+	current := client.container_state(creation.id, name)!
+	// The engine says that it runs, even while it waits to start it again.
+	if current.restarting {
+		return '${name} keeps restarting: `${engine_cli(a.state.socket)} logs ${name}` on ${a.host} may say why'
+	}
+	if current.running {
+		return ''
+	}
+	// The command is there to be copied, and the image is what the engine says.
+	if !is_plain_word(creation.image) {
+		return '${name} is stopped'
+	}
+	// Some images stop every time, and `up` alone would then be tried for ever.
+	return '${name} is stopped: `${a.command_on(name)} up ${with_registry(creation.image)}` starts it again, with its files. If it stops again, `${engine_cli(a.state.socket)} logs ${name}` on ${a.host} may say why'
+}
+
+fn (a &App) missing(name string) string {
+	return '${name} does not exist on ${a.host}: create it with `${a.command_on(name)} up <distro>`'
+}
+
+// command_on starts a command that a message gives, for one container and no other.
+fn (a &App) command_on(name string) string {
+	return 'drc --host ${a.host} ${container_flag} ${name}'
+}
+
+// or_missing returns an error of the engine, unless its reason is that the container
+// does not exist.
+fn (a &App) or_missing(client &engine.Client, name string, refusal IError) IError {
+	if !engine.is_not_found(refusal) {
+		return refusal
+	}
+	creation := client.container_creation(name) or { return refusal }
+	return if creation.exists { refusal } else { error(a.missing(name)) }
+}
+
 // removal is the command that a message gives to remove a container. It names the host,
 // since another one may be remembered, with a container of the same name.
 fn removal(host string, name string) string {

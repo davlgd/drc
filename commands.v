@@ -286,7 +286,15 @@ fn (mut a App) exec(command []string) !int {
 	return client.exec(container, engine.ExecOptions{
 		cmd:   command
 		stdin: stdin
-	})
+	}) or {
+		// The words of the engine differ from one to the other, and do not tell what
+		// to do.
+		said := err
+		if engine.is_about_the_target(said) {
+			return error(a.not_ready(client, container) or { return said })
+		}
+		return said
+	}
 }
 
 // copy_action copies between the local machine and the target container.
@@ -304,17 +312,59 @@ fn copy_action(mut app App, args []string) !int {
 
 	if to_container {
 		remote := destination.trim_string_left(container_marker)
-		skipped := client.copy_to(container, source, remote)!
+		skipped := client.copy_to(container, source, remote) or {
+			return app.upload_failure(client, container, source, remote, err)
+		}
 		println('${source} -> ${container}:${remote}')
 		if skipped > 0 {
 			eprintln(skipped_symlinks(source, skipped))
 		}
 	} else {
 		remote := source.trim_string_left(container_marker)
-		client.copy_from(container, remote, destination)!
+		client.copy_from(container, remote, destination) or {
+			return app.or_missing(client, container, err)
+		}
 		println('${container}:${remote} -> ${destination}')
 	}
 	return 0
+}
+
+// upload_failure explains why a copy into a container failed. The engine speaks of a
+// missing file, which reads as if it were the one to copy.
+fn (a &App) upload_failure(client &engine.Client, name string, source string, destination string, refusal IError) IError {
+	// The engine starts from the root, but `mkdir` from the directory of the image.
+	directory := if destination.starts_with('/') { destination } else { '/' + destination }
+	target := directory.trim_right('/')
+	copied := os.base(source.trim_right('/'))
+	plain := is_plain_word(directory)
+	// These two copy what the directory holds, and have no name of their own.
+	nameless := copied in ['.', '..']
+	same_name := plain && !nameless && os.base(target) == copied
+	if !engine.is_not_found(refusal) {
+		// The status is that of any failure, so the words of the engine come first.
+		if same_name && refusal.code() >= 400 {
+			return error('${refusal.msg()}. If ${target} is a file, give `:${os.dir(target)}` instead: `cp` copies into a directory, without renaming')
+		}
+		return refusal
+	}
+	creation := client.container_creation(name) or { return refusal }
+	if !creation.exists {
+		return error(a.missing(name))
+	}
+	reason := '${directory} is not a directory of ${name}: `cp` copies into one that exists, without renaming'
+	// `mkdir` would create a directory with the name of the source, for `cp` to put it in.
+	if same_name {
+		return error('${reason}. Give `:${os.dir(target)}` instead')
+	}
+	if stopped := a.not_ready(client, name) {
+		return error('${reason}. ${stopped}')
+	}
+	if !plain {
+		return error(reason)
+	}
+	// Where the copy lands shows someone who wanted another name that it is not what they get.
+	landing := if nameless { '' } else { ', for a copy at ${target}/${copied}' }
+	return error('${reason}. `${a.command_on(name)} x mkdir -p ${directory}` creates it${landing}')
 }
 
 // skipped_symlinks says what a copy into a container left behind.
@@ -337,7 +387,7 @@ fn enter_action(mut app App, _args []string) !int {
 	// Make sure the container is running before handing over to ssh, which
 	// would otherwise report the engine's error instead of drc's.
 	mut client := app.connect()!
-	app.restart(client, container, container)!
+	app.restart(client, container, container) or { return app.or_missing(client, container, err) }
 	// One that was stopped had its ports closed.
 	creation := client.container_creation(container) or {
 		// The shell does not need them, so this is not a reason to refuse it.
@@ -449,6 +499,12 @@ fn status_action(mut app App, _args []string) !int {
 	// Its ports are no reason to hide the rest, as for the engine above.
 	for line in app.port_report(client) or { ['unknown — ${err.msg()}'] } {
 		println('published  ${line}')
+	}
+	for name in app.described_containers() {
+		reason := app.obstacle(client, name) or { 'the state of ${name} is not known: ${err.msg()}' }
+		if reason != '' {
+			println('note       ${reason}')
+		}
 	}
 	return 0
 }

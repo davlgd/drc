@@ -46,6 +46,8 @@ An `up` that moves it says so on stderr:
 drc: session moved from drc-alpine to drc-debian
 ```
 
+While the tunnel is open, `drc status` has a `note` line for a session or selected container that is stopped, keeps restarting or does not exist, or whose state is not known.
+
 To select another one, use `--container <name>` for one command, or `DRC_CONTAINER` for one shell. The flag wins over the variable.
 
 - An empty `DRC_CONTAINER` counts as unset, but an empty `--container` is refused.

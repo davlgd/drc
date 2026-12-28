@@ -274,12 +274,12 @@ fn test_a_misplaced_flag_is_named_rather_than_its_value() {
 	for flag in ['-p', '--publish', '--hots'] {
 		mut message := ''
 		check_verb([flag, '8080', 'up', 'alpine']) or { message = err.msg() }
-		assert message.contains('misplaced flag `${flag}`')
+		assert message == 'unknown command `8080`, or misplaced flag `${flag}` before it (${known_commands()})'
 	}
 	for arguments in [['delete'], ['--host=myhost', 'delete']] {
 		mut message := ''
 		check_verb(arguments) or { message = err.msg() }
-		assert message != '' && !message.contains('misplaced')
+		assert message == 'unknown command `delete` (commands: up, x, sh, cp, enter, ls, status, rm, down, doctor, help)'
 	}
 }
 

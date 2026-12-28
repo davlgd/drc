@@ -329,9 +329,18 @@ fn answer(root string, request string) (int, string) {
 	if path.ends_with('/exec') {
 		return 409, '{"message":"cannot run a command in it"}'
 	}
+	if path.contains('/archive?') {
+		if os.exists(os.join_path(root, 'not-a-directory')) {
+			return 500, '{"message":"extraction point is not a directory"}'
+		}
+		return 404, '{"message":"Could not find the file"}'
+	}
 	if path.ends_with('/start') {
 		if content.starts_with('running') {
 			return 304, ''
+		}
+		if os.exists(os.join_path(root, 'no-network')) {
+			return 404, '{"message":"network not found"}'
 		}
 		// The reasons why the next ones do not start.
 		failures := os.join_path(root, 'failures')
@@ -2280,5 +2289,154 @@ fn test_a_container_with_a_name_that_a_shell_would_run_is_left_out() {
 		host.runs(r'drc-a$(id)', web)!
 		host.runs('drc-b', database)!
 		assert app.published_containers(client_of(app))!.map(it.name) == ['drc-b']
+	})!
+}
+
+fn test_a_command_that_cannot_run_says_what_to_do() {
+	with_host([], fn (host Host, mut app App) ! {
+		host.runs('drc-a')!
+		host.has('drc-b', 'exited')!
+		file := os.join_path(host.root, 'file')
+		os.write_file(file, '')!
+		missing := 'drc-c does not exist on myhost: create it with `drc --host myhost --container drc-c up <distro>`'
+		stopped := 'drc-b is stopped: `drc --host myhost --container drc-b up docker.io/library/alpine` starts it again, with its files. If it stops again, `docker logs drc-b` on myhost may say why'
+		for name, expected in {
+			// The engine has the last word when the container is not the reason.
+			'drc-a': 'preparing command in drc-a: engine: cannot run a command in it'
+			'drc-b': stopped
+			'drc-c': missing
+		} {
+			app.state.container = name
+			for action in [exec_action, shell_action] {
+				assert failure_of(fn [action, mut app] () ! {
+					action(mut app, ['true'])!
+				}) == expected
+			}
+		}
+		for action in [exec_action, enter_action] {
+			assert failure_of(fn [action, mut app] () ! {
+				action(mut app, ['true'])!
+			}) == missing
+		}
+		for arguments in [[file, ':/work'], [':/work', host.root]] {
+			assert failure_of(fn [arguments, mut app] () ! {
+				copy_action(mut app, arguments)!
+			}) == missing
+		}
+		app.state.container = 'drc-a'
+		assert failure_of(fn [file, mut app] () ! {
+			copy_action(mut app, [file, ':/work'])!
+		}) == '/work is not a directory of drc-a: `cp` copies into one that exists, without renaming. `drc --host myhost --container drc-a x mkdir -p /work` creates it, for a copy at /work/file'
+		assert failure_of(fn [file, mut app] () ! {
+			copy_action(mut app, [file, ':/a b'])!
+		}) == '/a b is not a directory of drc-a: `cp` copies into one that exists, without renaming'
+		// As with the `cp` of the system, but `mkdir` would create a directory there.
+		for destination in [':/work/file', ':work/file', ':/work/file/'] {
+			assert failure_of(fn [file, destination, mut app] () ! {
+				copy_action(mut app, [file, destination])!
+			}).ends_with('`cp` copies into one that exists, without renaming. Give `:/work` instead')
+		}
+		assert failure_of(fn [host, mut app] () ! {
+			copy_action(mut app, [':/work', host.root])!
+		}) == 'downloading from drc-a: engine: Could not find the file'
+		assert failure_of(fn [file, mut app] () ! {
+			copy_action(mut app, [file, ':work'])!
+		}).ends_with(' x mkdir -p /work` creates it, for a copy at /work/file')
+		src := os.join_path(host.root, 'src')
+		os.mkdir(src)!
+		for source in [src, src + '/'] {
+			assert failure_of(fn [source, mut app] () ! {
+				copy_action(mut app, [source, ':/work/src'])!
+			}).ends_with(' Give `:/work` instead')
+		}
+		assert failure_of(fn [src, mut app] () ! {
+			copy_action(mut app, [src + '/.', ':/work'])!
+		}).ends_with(' x mkdir -p /work` creates it')
+		assert failure_of(fn [src, mut app] () ! {
+			copy_action(mut app, [src + '/.', ':/work/.'])!
+		}).contains(' x mkdir -p /work/.` creates it')
+		// The file is there already.
+		os.write_file(os.join_path(host.root, 'not-a-directory'), '')!
+		for destination, hint in {
+			':/work/file': '. If /work/file is a file, give `:/work` instead: `cp` copies into a directory, without renaming'
+			':/work/b':    ''
+		} {
+			assert failure_of(fn [file, destination, mut app] () ! {
+				copy_action(mut app, [file, destination])!
+			}) == 'uploading to drc-a: engine: extraction point is not a directory${hint}'
+		}
+		assert failure_of(fn [src, mut app] () ! {
+			copy_action(mut app, [src + '/.', ':/'])!
+		}) == 'uploading to drc-a: engine: extraction point is not a directory'
+		os.rm(os.join_path(host.root, 'not-a-directory'))!
+		// This failure is not one of the container.
+		nope := os.join_path(host.root, 'nope')
+		assert failure_of(fn [nope, mut app] () ! {
+			copy_action(mut app, [nope, ':/work/nope'])!
+		}) == '${nope} does not exist'
+		// Being stopped does not prevent a copy, and is not why a start fails.
+		app.state.container = 'drc-b'
+		assert failure_of(fn [file, mut app] () ! {
+			copy_action(mut app, [file, ':/work'])!
+		}) == '/work is not a directory of drc-b: `cp` copies into one that exists, without renaming. ${stopped}'
+		assert failure_of(fn [host, mut app] () ! {
+			copy_action(mut app, [':/work', host.root])!
+		}) == 'downloading from drc-b: engine: Could not find the file'
+		// An image that a shell would interpret is not in a command to copy.
+		os.write_file(os.join_path(host.root, 'image'), r'alpine;$(id)')!
+		assert failure_of(fn [mut app] () ! {
+			exec_action(mut app, ['true'])!
+		}) == 'drc-b is stopped'
+		os.write_file(os.join_path(host.root, 'no-network'), '')!
+		assert failure_of(fn [mut app] () ! {
+			enter_action(mut app, [])!
+		}) == 'starting drc-b: engine: network not found'
+		// Nor is it known what to do when the container cannot be looked at.
+		app.state.container = 'drc-a'
+		os.write_file(os.join_path(host.root, 'damaged'), 'drc-a')!
+		assert failure_of(fn [mut app] () ! {
+			exec_action(mut app, ['true'])!
+		}) == 'preparing command in drc-a: engine: cannot run a command in it'
+		assert failure_of(fn [file, mut app] () ! {
+			copy_action(mut app, [file, ':/work'])!
+		}) == 'uploading to drc-a: engine: Could not find the file'
+		assert failure_of(fn [host, mut app] () ! {
+			copy_action(mut app, [':/work', host.root])!
+		}) == 'downloading from drc-a: engine: Could not find the file'
+	})!
+}
+
+fn test_status_says_which_containers_cannot_run_a_command() {
+	with_host([], fn (host Host, mut app App) ! {
+		host.runs('drc-a')!
+		host.has('drc-b', 'exited')!
+		app.state.container = 'drc-a'
+		assert !printed_by(status_action, mut app)!.out.contains('note ')
+		app.state.container = 'drc-b'
+		app.selection = Selection{'drc-c', container_flag}
+		notes := printed_by(status_action, mut app)!.out.split_into_lines().filter(it.starts_with('note       '))
+		assert notes.len == 2
+		assert notes[0].contains('drc-b is stopped: ')
+		assert notes[1].contains('drc-c does not exist on myhost: ')
+		// Once is enough when both are the same one.
+		app.selection = Selection{'drc-b', container_flag}
+		assert printed_by(status_action, mut app)!.out.count('note  ') == 1
+		// Written in the state by someone else than drc.
+		app.selection = Selection{}
+		app.state.container = r'drc-$(id)'
+		assert !printed_by(status_action, mut app)!.out.contains('note  ')
+		app.state.save()!
+		written := app.status_report().session or { ContainerReport{} }
+		assert written.running or { true } == false
+		app.state.container = 'drc-b'
+		// The engine says that it runs, but refuses the commands.
+		os.write_file(os.join_path(host.root, 'restarting'), '')!
+		app.state.container = 'drc-a'
+		assert printed_by(status_action, mut app)!.out.contains('note       drc-a keeps restarting: `docker logs drc-a` on myhost may say why')
+		os.rm(os.join_path(host.root, 'restarting'))!
+		app.state.container = 'drc-b'
+		// Saying nothing would mean that it runs.
+		os.write_file(os.join_path(host.root, 'damaged'), '')!
+		assert printed_by(status_action, mut app)!.out.contains('note       the state of drc-b is not known: ')
 	})!
 }

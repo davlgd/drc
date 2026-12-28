@@ -162,6 +162,17 @@ fn (a &App) ask_engine(recorded StatusReport) StatusReport {
 	}
 }
 
+// described_containers returns the session container and the one selected, for the text of
+// `status`. It leaves out a name that someone else than drc wrote in the state, since the
+// text gives commands to copy.
+fn (a &App) described_containers() []string {
+	mut names := [a.state.container].filter(it.starts_with(name_prefix) && is_safe_name(it))
+	if a.selection.name !in ['', a.state.container] {
+		names << a.selection.name
+	}
+	return names
+}
+
 // unknown_container describes a container when the engine cannot be asked.
 fn (a &App) unknown_container(name string) ?ContainerReport {
 	if name == '' {

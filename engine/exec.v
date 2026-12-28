@@ -84,7 +84,7 @@ fn (c &Client) create_exec(container string, options ExecOptions) !string {
 		content_type: 'application/json'
 		body:         body.bytes()
 	) or {
-		return error('preparing command in ${container}: ${err.msg()}')
+		return within('preparing command in ${container}', err)
 	}
 	return json2.decode[ExecCreated](response.body.bytestr())!.id
 }
@@ -109,7 +109,7 @@ fn (c &Client) stream_exec(id string, options ExecOptions) ! {
 	mut reader := new_reader(mut conn)
 	status, _ := reader.read_head()!
 	if status != 101 && status != 200 {
-		return error('engine refused to attach: HTTP ${status}')
+		return error_with_code('engine refused to attach: HTTP ${status}', status)
 	}
 
 	// Input is forwarded on its own thread, so output is drained while it is

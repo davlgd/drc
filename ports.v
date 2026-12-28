@@ -406,7 +406,7 @@ fn published_lines(host string, containers []Published, forwarded []int) []strin
 		if missing.len > 0 {
 			line := '${join_ports(missing)} by ${container.name}, not reachable here'
 			// The command is there to be copied, and the image is what the engine says.
-			lines << if is_safe_image(container.image) {
+			lines << if is_plain_word(container.image) {
 				'${line}: `drc --host ${host} ${container_flag} ${container.name} up ${with_registry(container.image)}` tries again and says why'
 			} else {
 				line
@@ -421,9 +421,16 @@ fn published_lines(host string, containers []Published, forwarded []int) []strin
 	return lines
 }
 
-// is_safe_image tells whether a shell takes a reference as it is.
-fn is_safe_image(image string) bool {
-	return image != '' && image.bytes().all(it.is_alnum() || it in [`.`, `_`, `-`, `/`, `:`, `@`])
+// is_plain_word tells whether a shell takes a word as it is.
+fn is_plain_word(word string) bool {
+	return word != '' && word.bytes().all(it.is_alnum() || it in [
+		`.`,
+		`_`,
+		`-`,
+		`/`,
+		`:`,
+		`@`,
+	])
 }
 
 fn join_ports(ports []engine.Port) string {
