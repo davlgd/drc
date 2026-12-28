@@ -26,7 +26,7 @@ drc --host myhost --container task-x7k2 rm
 - **Exit code:** the one of the command, or `125` when drc fails. It then says why on stderr. The command may have run: check first. For an unknown program, Docker gives `126`.
 - **Input:** add `</dev/null` when you send none. Otherwise, a command that reads its input may wait forever.
 - **Time limit:** drc has none, and hangs if the engine does. Set one in the container, as in `drc x timeout 600 <command> </dev/null`, and a longer one on drc.
-- **Interruption:** stopping drc, with a signal or a timeout, does not stop the command in the container. The code that your shell reports, such as `143`, is then not the one of the command.
+- **Interruption:** stopping drc, with a signal or a timeout, does not stop the command in the container. `124`, `130`, `137` or `143` can mean that, or a limit inside it: check what runs.
 
 ## Run a long command
 
@@ -52,7 +52,7 @@ drc cp ./project :/work
 drc cp :/work/project/report.txt ./
 ```
 
-It sends all, even `.git`, but skips symlinks, which breaks `node_modules`. Coming back, it drops them and the executable bit, silently. An archive keeps both:
+It sends even `.git`, but skips symlinks, which breaks `node_modules`. Copying back silently drops the executable bit too: see `drc help cp`. To send symlinks:
 
 ```bash
 COPYFILE_DISABLE=1 tar -C project --exclude .git --exclude node_modules -cf - . | drc sh 'mkdir -p /work/project && tar -xof - -C /work/project'

@@ -152,7 +152,8 @@ rootless Docker, or /var/run/docker.sock. When something does not work,
 pipe, a variable or a redirection in the container.
 
 The exit code is the one of the command, or 125 when drc fails. The result of
-the command is then not known.
+the command is then not known. When the command cannot start, as for an unknown
+program, the code comes from the engine: 126 with Docker.
 
 An input that is not a terminal goes to the command. Add </dev/null when there is
 none to send, or a command that reads it may wait forever.
