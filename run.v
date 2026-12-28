@@ -194,9 +194,14 @@ fn check_verb(arguments []string) ! {
 	// In `drc -p 8080 up`, the mistake is the flag and not its value.
 	before := if index > 0 { arguments[index - 1] } else { '' }
 	if before.starts_with('-') && !is_global_flag(before) {
-		return error('unknown command `${arguments[index]}`, or misplaced flag `${before}` before it (try `drc help`)')
+		return error('unknown command `${arguments[index]}`, or misplaced flag `${before}` before it (${known_commands()})')
 	}
-	return error('unknown command `${arguments[index]}` (try `drc help`)')
+	return error('unknown command `${arguments[index]}` (${known_commands()})')
+}
+
+// known_commands lists the commands in an error message.
+fn known_commands() string {
+	return 'commands: ' + drc_command().commands.map(it.name).join(', ')
 }
 
 // resolve_host applies the precedence rule: explicit flag, then environment,
@@ -238,7 +243,7 @@ fn print_help(cmd Command) ! {
 				return
 			}
 		}
-		fail(error('unknown command `${cmd.args[0]}`'))
+		fail(error('unknown command `${cmd.args[0]}` (${known_commands()})'))
 	}
 	print(root.help_message())
 }

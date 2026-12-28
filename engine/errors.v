@@ -20,10 +20,21 @@ pub fn (e ApiError) code() int {
 	return e.status
 }
 
+// within adds what drc was doing to an error, and keeps the status of the engine.
+fn within(action string, err IError) IError {
+	return error_with_code('${action}: ${err.msg()}', if is_answer(err) { err.code() } else { 0 })
+}
+
 // is_not_found reports whether err is the engine saying an object does not
 // exist.
 pub fn is_not_found(err IError) bool {
 	return err.code() == 404
+}
+
+// is_about_the_target reports whether the engine refused because of what a request was
+// about, such as a container that does not exist or does not run.
+pub fn is_about_the_target(err IError) bool {
+	return err.code() in [404, 409]
 }
 
 // is_answer reports whether err is what the engine said, rather than the failure to

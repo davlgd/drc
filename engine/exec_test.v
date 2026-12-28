@@ -72,6 +72,31 @@ fn end_output(mut conn unix.StreamConn) {
 	net.shutdown(conn.sock.handle, how: .write)
 }
 
+fn test_a_refusal_to_start_the_command_keeps_its_status() {
+	path := os.join_path(os.temp_dir(), 'drc${os.getpid()}-exec.sock')
+	os.rm(path) or {}
+	mut listener := unix.listen_stream(path)!
+	defer {
+		listener.close() or {}
+		os.rm(path) or {}
+	}
+	server := spawn fn (mut listener unix.StreamListener) {
+		mut conn := listener.accept() or { return }
+		mut request := ''
+		for !request.ends_with('"Tty":false}') {
+			mut buffer := []u8{len: buffer_size}
+			count := conn.read(mut buffer) or { break }
+			request += buffer[..count].bytestr()
+		}
+		conn.write_string('HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\n\r\n') or {}
+		conn.close() or {}
+	}(mut listener)
+	mut refused := false
+	new(path).stream_exec('id', stdin: -1) or { refused = is_about_the_target(err) }
+	server.wait()
+	assert refused
+}
+
 fn test_a_finished_command_does_not_wait_for_its_input_to_close() {
 	mut input := os.pipe()!
 	defer {

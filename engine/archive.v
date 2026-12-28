@@ -28,7 +28,7 @@ pub fn (c &Client) copy_to(container string, local_path string, remote_dir strin
 
 	path := '/containers/${escape(container)}/archive?path=${escape(remote_dir)}'
 	c.do(method: 'PUT', path: path, content_type: 'application/x-tar', body: archive) or {
-		return error('uploading to ${container}: ${err.msg()}')
+		return within('uploading to ${container}', err)
 	}
 	return skipped
 }
@@ -69,7 +69,8 @@ pub fn (c &Client) copy_from(container string, remote_path string, local_path st
 		if unpacker.extractor.failure != '' {
 			return error(unpacker.extractor.failure)
 		}
-		return error('downloading from ${container}: ${err.msg()}${unpacker.extractor.leftover()}')
+		failure := within('downloading from ${container}', err)
+		return error_with_code('${failure.msg()}${unpacker.extractor.leftover()}', failure.code())
 	}
 	unpacker.finish()!
 }
