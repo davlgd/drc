@@ -1137,7 +1137,7 @@ fn test_a_damaged_container_is_named() {
 			app.sync_ports(client_of(app), [web])!
 		})
 		assert message.contains('reading the ports of drc-broken'), message
-		assert message.contains('drc --host myhost rm drc-broken'), message
+		assert message.contains('remove the container and what it holds with `drc --host myhost rm drc-broken`'), message
 		// It may still use it.
 		assert state.load('myhost')!.ports == [web]
 	})!
@@ -1300,7 +1300,7 @@ fn test_a_container_made_with_a_short_image_name_is_the_same() {
 			})
 			assert message.contains('already exists, from ${image}'), message
 			// Another host may be the one of the next command.
-			assert message.contains('drc --host myhost rm drc-a'), message
+			assert message.contains('remove the container and what it holds with `drc --host myhost rm drc-a`'), message
 		}
 
 		// Podman can make one from a mere directory.
@@ -1311,7 +1311,7 @@ fn test_a_container_made_with_a_short_image_name_is_the_same() {
 			up_action(mut app, ['alpine', 'a'])!
 		})
 		app.published_ports = []
-		assert refusal.contains('not made from an image: remove it with `drc --host myhost rm drc-a`'), refusal
+		assert refusal.contains('not made from an image: remove the container and what it holds with `drc --host myhost rm drc-a`'), refusal
 		assert !os.exists(os.join_path(host.root, 'image-wanted'))
 
 		// To the engine, this is no alias of Arch Linux.
@@ -1385,6 +1385,7 @@ fn test_up_says_that_the_command_of_the_image_has_ended() {
 			})
 			assert message.contains('stopped at once: its command ended with exit code 3'), message
 			assert message.contains('docker logs drc-a'), message
+			assert message.contains('`drc --host myhost rm drc-a` removes the container and what it holds'), message
 			assert state.load('myhost')!.container == 'drc-before'
 			assert host.open() == []
 			// The user may want to know why.
@@ -1572,7 +1573,7 @@ fn test_keep_cmd_wants_the_command_of_the_image() {
 			has(command, own)!
 			message := failure_of(up)
 			assert message.contains('without the command of its image'), message
-			assert message.contains('drc --host myhost rm drc-a'), message
+			assert message.contains('remove the container and what it holds with `drc --host myhost rm drc-a`'), message
 			// Nothing is done to it.
 			assert os.read_file(os.join_path(host.root, 'containers', 'drc-a'))!.starts_with('exited')
 		}
@@ -1971,10 +1972,10 @@ fn test_a_port_leads_to_another_one_of_the_container() {
 fn test_a_container_that_has_the_port_elsewhere_is_not_to_be_removed() {
 	published := [engine.Port{8081, 8080}, engine.Port{8082, 8080}]
 	elsewhere := refusal('myhost', 'drc-a', engine.Port{8080, 8080}, published)
-	assert elsewhere.contains('publishes its port 8080 on 8081, 8082, not on 8080: use that one'), elsewhere
+	assert elsewhere.contains('publishes its port 8080 on 8081, 8082, not on 8080: use that one, or remove the container and what it holds with'), elsewhere
 
 	missing := refusal('myhost', 'drc-a', engine.Port{0, 9090}, published)
-	assert missing.contains('does not publish its port 9090 on a fixed port of 127.0.0.1, which only a new container can'), missing
+	assert missing.contains('does not publish its port 9090 on a fixed port of 127.0.0.1, which only a new container can: remove the container and what it holds with'), missing
 }
 
 fn test_drc_picks_a_free_port_and_keeps_it() {
