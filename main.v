@@ -8,7 +8,7 @@ import cli { Command, Flag }
 import os
 
 // version is the released version of drc.
-const version = '0.1.1'
+const version = '0.2.0'
 
 fn main() {
 	mut drc := drc_command()

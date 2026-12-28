@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.2.0
+
+Several containers can now be used at the same time on one host, each with its own ports, and an image can run its own service. After upgrading, run `drc down` once for each host that still has a tunnel opened by 0.1.x, when no command is in progress.
+
+Choosing the container:
+
+- `--container <name>`, for one command, and `DRC_CONTAINER`, for one shell, select another container than the session one. `up`, `x`, `sh`, `cp`, `enter` and `rm` follow them. With a selected container, `up` does not move the session, nor the remembered host if there is one.
+- `up` says on stderr when it moves the session, which every shell and agent using the host shares.
+- `ls` marks the selected container, and `status` shows it.
+
+Ports:
+
+- The ports of every running container of drc on the host are forwarded, where only those of the last `up` were. Adding or removing one no longer interrupts the commands in progress.
+- `--publish 8081:8080` publishes port 8080 of the container under another number. `--publish :8080` lets drc pick a free one, which `up`, `status` and `ls --json` give.
+- `up --publish` fails when the container exists without the port, or when another program has the port on your machine, even on only one of the two addresses of `localhost`. drc could report a success in both cases.
+- When the port is taken on the host, `up` still fails, but no longer leaves a container that cannot start.
+- A published port that is in use on your machine no longer prevents the other commands from opening the tunnel. They say so on stderr and go on.
+
+Running a service:
+
+- `up --keep-cmd` keeps the command of the image, so that `redis` runs its server, for example. drc watches it for a second and fails if it ends meanwhile, but keeps the container so that you can read its logs. A container that exists without this command is refused: remove it first.
+
+Scripts:
+
+- `ls --json` describes the containers and their ports as JSON, and `status --json` the tunnel, the engine, and the session and selected containers.
+
+Fixes:
+
+- `cp` into a container says how many symlinks it skipped. Copying one on its own is an error, where drc reported a success without copying anything.
+- `cp` out of a container keeps the permissions given to the destination during the copy, and leaves it alone if it became read-only or a symlink meanwhile.
+- `cp` out of a container works with long and accented names when drc is built with the latest V.
+- Several drc started at the same time on one host share one tunnel instead of replacing each other's, and no longer undo a change of session made by another meanwhile. They take turns: one that waits says so on stderr after two seconds, and fails after a minute.
+
+What may affect a script that worked with 0.1.1:
+
+- `rm` also deletes the anonymous volumes of the container, and what they hold. Named volumes stay.
+- Until `drc down` closes a tunnel opened by 0.1.x, the ports it already forwards keep working, but `up --publish` with another one exits with `1` and asks for it.
+- On a host that you share, the ports of the `drc-` containers of the others open on your machine too, on `localhost` only and when they are free there, even if you never used `--publish`.
+- `up --publish` exits with `1` when the container exists without the port, or when the port is in use on your machine, where it could report a success.
+- `drc cp link :/tmp/` exits with `1` when `link` is a symlink. To copy the directory it leads to, write `link/`.
+- `drc up alpine --option` is refused. It used to create a container named `drc---option`. Options go before the operands.
+- The `published` lines of `status` have changed, and are only there while the tunnel is open. Read `ls --json` instead.
+- drc always opens its own ssh connection, and no longer goes through one kept open with `ControlMaster`, except for `enter`. ssh therefore has to connect without asking anything even while such a connection is open.
+- While the tunnel is open, `~/.drc/<host>.ctl` lets your account, and nobody else, open ssh sessions on the host without authenticating again. Because of it, the path of `~/.drc/<host>.sock` is limited to 87 characters instead of 103.
+
 ## 0.1.1
 
 A bug fix release. Upgrading is recommended: a typing mistake or an unset variable could remove the wrong container, and `cp` could write outside its destination.
