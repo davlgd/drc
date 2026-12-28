@@ -231,3 +231,14 @@ fn test_input_that_comes_late_does_not_reach_the_next_connection() {
 	next.close()!
 	accepted.close()!
 }
+
+fn test_a_result_that_is_not_known_is_not_a_success() {
+	assert decode_exit_code('{"ExitCode":0,"Running":false}')! == 0
+	assert decode_exit_code('{"ExitCode":42,"Running":false}')! == 42
+	for body in ['{"ExitCode":0,"Running":true}', '{"ExitCode":null,"Running":false}',
+		'{"ExitCode":256,"Running":false}', '{"ExitCode":-1,"Running":false}', '{}', ''] {
+		if code := decode_exit_code(body) {
+			assert false, '`${body}` gives ${code}'
+		}
+	}
+}

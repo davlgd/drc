@@ -56,7 +56,7 @@ $ echo $?
 42
 ```
 
-drc keeps `1` for its own failures, wrong usage included, and `2` when it is run without a verb. With `x` and `sh`, `1` is therefore the only ambiguous value: either the command returned it, or drc failed and says why on stderr. A `2` always comes from the command.
+When drc itself fails, wrong usage included, `x` and `sh` exit with `125` and say why on stderr. The command may have run, or still be running: check before you run it again. Another code comes from the command, or from the engine when it cannot start it.
 
 ## An output made to be parsed
 

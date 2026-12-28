@@ -141,6 +141,33 @@ jobs:
           refused 'takes no --container' --container gnu down
           DRC_CONTAINER='a;b' refused 'DRC_CONTAINER: ' down
 
+      # `x` and `sh` have to tell a failure of drc from one of the command.
+      - name: Exit codes
+        run: |
+          code() {
+            expected=$1
+            shift
+            status=0
+            HOME=$RUNNER_TEMP ./drc "$@" || status=$?
+            if [ "$status" != "$expected" ]; then
+              echo "drc $* exited with $status instead of $expected"
+              return 1
+            fi
+          }
+          code 125 x true
+          code 125 exec true
+          code 125 sh
+          code 125 --verbose x true
+          code 125 --hots myhost x true
+          code 125 --host a --host b x true
+          code 1 ls
+          code 1 --verbose ls
+          code 2
+          # Those that V adds on its own.
+          for flag in --help -h --version -v --man; do
+            code 0 "$flag"
+          done
+
       # `status` works without a host to reach. Nothing else here would notice a
       # selection that is read and then dropped.
       - name: Selection

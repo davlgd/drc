@@ -16,6 +16,7 @@ fn main() {
 	// flag's value, and a forgotten host name silently eats the command.
 	check_global_flags(os.args[1..]) or { fail(err) }
 	check_verb(os.args[1..]) or { fail(err) }
+	check_known_flags(os.args[1..]) or { fail(err) }
 	drc.setup()
 	mut line := [os.args[0]]
 	line << spelled_out(os.args[1..])

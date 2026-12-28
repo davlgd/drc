@@ -107,10 +107,14 @@ Named volumes stay. You can only add them with the engine.
 | --- | --- |
 | The command's own | `x` and `sh`, when the command ran |
 | The shell's own, or `255` when ssh fails | `enter`, once the shell is asked for |
-| `1` | an error of drc, explained on stderr, or on stdout by `doctor` |
+| The engine's, `126` with Docker | `x` and `sh`, when it cannot start the command, such as a program that does not exist |
+| `125` | `x` and `sh`, when drc failed: it says why on stderr |
+| `1` | the other commands, when drc failed: it says why on stderr, or on stdout for `doctor` |
 | `2` | drc was run without a verb |
 
-After `x` or `sh`, a `1` can come from the command or from drc, which then says why on stderr. A line that starts with `drc:` is not a proof: it can be a warning, about a port for example.
+`125` means that drc does not know the result. If the connection was lost, the command may still be running.
+
+A command can also return `125` itself, but few do. A line that starts with `drc:` on stderr is not always a failure: it can be a warning.
 
 ## JSON output
 

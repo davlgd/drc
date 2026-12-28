@@ -10,7 +10,7 @@ A change that breaks one of these is at least `medium`, and `high` when it happe
 
 - Arguments of `x` reach the engine as a list. No shell, local or remote, parses them. `sh` takes exactly one line, run by the container's shell.
 - stdout and stderr stay apart, and only the output of the command goes to them: messages of drc about `x` and `sh` go to stderr.
-- The exit code of the command is returned as is. drc uses `1` for its own errors and `2` when it is run without a verb.
+- The exit code of the command is returned as is. When drc itself fails, `x` and `sh` exit with `125`, which means that the result of the command is not known. The other verbs exit with `1`, and drc without a verb with `2`.
 - A truncated stream, a lost connection or a command still running is an error, never a success or a partial result presented as complete.
 
 ### The engine stays out of reach

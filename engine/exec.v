@@ -42,7 +42,7 @@ pub struct ExecCreated {
 }
 
 pub struct ExecInspect {
-	exit_code int  @[json: 'ExitCode']
+	exit_code ?int @[json: 'ExitCode']
 	running   bool @[json: 'Running']
 }
 
@@ -217,11 +217,22 @@ fn (c &Client) exec_exit_code(id string) !int {
 	response := c.do(path: '/exec/${escape(id)}/json') or {
 		return error('reading exit code: ${err.msg()}')
 	}
-	inspected := json2.decode[ExecInspect](response.body.bytestr())!
+	return decode_exit_code(response.body.bytestr())
+}
+
+fn decode_exit_code(body string) !int {
+	inspected := json2.decode[ExecInspect](body)!
 	// The engine reports 0 for a command that has not finished. Returning it
 	// would turn a lost stream into a false success.
 	if inspected.running {
 		return error('the command is still running: its output stream ended early')
 	}
-	return inspected.exit_code
+	code := inspected.exit_code or {
+		return error('the engine did not give the exit code of the command')
+	}
+	// A process only has 8 bits for it: 256 would pass for a success.
+	if code < 0 || code > 255 {
+		return error('the engine gave an impossible exit code: ${code}')
+	}
+	return code
 }

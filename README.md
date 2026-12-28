@@ -148,7 +148,7 @@ The image has to start without settings, since drc cannot set environment variab
 
 ### Use it in a script
 
-- **Exit codes:** `x` and `sh` return the exit code of the command ([details](docs/reference.md#exit-codes))
+- **Exit codes:** `x` and `sh` return the one of the command, or `125` when drc fails ([details](docs/reference.md#exit-codes))
 - **Input:** redirected input reaches the command, as in `cat script.sh | drc x sh`
 - **JSON:** `ls --json` describes the containers, and `status --json` the tunnel and the current one
 
