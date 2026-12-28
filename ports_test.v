@@ -73,6 +73,8 @@ struct Host {
 fn with_host(recorded []int, body fn (host Host, mut app App) !) ! {
 	home := os.getenv('HOME')
 	path := os.getenv('PATH')
+	// Another host would add a note to what `up` says.
+	default_host := os.getenv('DRC_HOST')
 	// Short, since a socket path is limited.
 	root := os.join_path(os.real_path('/tmp'), 'drc${os.getpid()}')
 	host := Host{
@@ -84,10 +86,12 @@ fn with_host(recorded []int, body fn (host Host, mut app App) !) ! {
 	os.write_file(os.join_path(root, 'ssh'), fake_ssh)!
 	os.chmod(os.join_path(root, 'ssh'), 0o700)!
 	os.setenv('HOME', root, true)
+	os.setenv('DRC_HOST', '', true)
 	os.setenv('PATH', '${root}:${path}', true)
 	defer {
 		os.setenv('HOME', home, true)
 		os.setenv('PATH', path, true)
+		os.setenv('DRC_HOST', default_host, true)
 		os.rmdir_all(root) or {}
 	}
 	host.refuses([])!
@@ -2451,5 +2455,46 @@ fn test_status_says_which_containers_cannot_run_a_command() {
 		// Saying nothing would mean that it runs.
 		os.write_file(os.join_path(host.root, 'damaged'), '')!
 		assert printed_by(status_action, mut app)!.out.contains('note       the state of drc-b is not known: ')
+	})!
+}
+
+fn test_up_speaks_to_agents_on_stderr() {
+	with_host([], fn (host Host, mut app App) ! {
+		saved := os.getenv(agent_variable)
+		defer {
+			os.setenv(agent_variable, saved, true)
+		}
+		up := fn (mut app App, _args []string) !int {
+			return up_action(mut app, ['alpine'])
+		}
+		os.setenv(agent_variable, '', true)
+		created := printed_by(up, mut app)!
+		repeated := printed_by(up, mut app)!
+		assert created == Printed{'drc-alpine (docker.io/library/alpine) ready on myhost', ''}
+		assert repeated == created
+		os.setenv(agent_variable, 'secret', true)
+		told := printed_by(up, mut app)!
+		assert told.out == created.out
+		assert told.err == 'drc: ${existed_note('drc-alpine')}\ndrc: ${shared_note('drc-alpine', 'myhost')}'
+		host.loses('drc-alpine')!
+		assert !printed_by(up, mut app)!.err.contains('existed already')
+		app.selection = Selection{'drc-alpine', container_variable}
+		assert printed_by(up, mut app)!.err == 'drc: ' + existed_note('drc-alpine')
+		// Its error tells how to remove the container, which may be the one of someone else.
+		host.has('drc-short', 'exited')!
+		os.write_file(os.join_path(host.root, 'commands', 'drc-short'), '["bash"]')!
+		app.selection = Selection{'drc-short', container_variable}
+		said_at_failure := said_by(fn [up, mut app] () ! {
+			up(mut app, []) or { eprintln(err.msg()) }
+		})!
+		assert said_at_failure.starts_with('drc: ${existed_note('drc-short')}\ndrc-short stopped at once')
+		app.selection = Selection{'drc-alpine', container_variable}
+		// The others say nothing about it.
+		for action in [list_action, status_action, exec_action] {
+			said := said_by(fn [action, mut app] () ! {
+				action(mut app, ['true'])!
+			})!
+			assert said == ''
+		}
 	})!
 }

@@ -55,6 +55,15 @@ To select another one, use `--container <name>` for one command, or `DRC_CONTAIN
 - `up` and `rm` accept a name, which wins over `DRC_CONTAINER`. It is refused if it contradicts `--container`.
 - `down` and `doctor` act on the whole host. They refuse `--container`, and ignore `DRC_CONTAINER` unless its name is invalid.
 
+### For AI agents
+
+When the `AI_AGENT` variable is set, `up` also says on stderr:
+
+- when no container is selected, that the session container is shared;
+- when the container existed already, that it holds what was done in it before.
+
+Nothing else changes. An empty value, `0`, `false`, `no` and `off` count as unset.
+
 ## Publishing ports
 
 `up --publish`, or `-p`, can be repeated. It takes three forms:
