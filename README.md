@@ -149,6 +149,24 @@ The flag is repeatable — `--publish 8080 --publish 5432` — and `-p` is its s
 
 The port is bound to the host's **loopback interface only**, never to a public one: the container is not exposed on the remote network, and reaching it is the tunnel's job. A container only gets its ports when it is created, so `up --publish` refuses one that already exists without them. It also stops before creating anything when the port is already in use on your machine. The same number is used on the host: when a program there already has it, `up` fails, and removes the container if it had just created it. For a number that drc picked for a new container, it first tries others, three in all.
 
+## Running a service from its image
+
+By default, drc gives every container a command that does nothing, so that it lasts even when the image only has a shell to run. An image built to run a service keeps its own one with `--keep-cmd`:
+
+```console
+$ drc up --keep-cmd --publish 6380:6379 redis
+drc-redis (docker.io/library/redis) ready on myhost
+
+$ drc x redis-cli ping
+PONG
+```
+
+`localhost:6380` then leads to the server. `x`, `sh` and `cp` work as usual, and `up redis` starts the service again after a stop, with or without the option.
+
+The container lasts as long as its command. `up` watches it for a second and fails if it ends meanwhile, without moving the session. That is what happens with a distribution such as `debian`, whose command is a shell. The container is kept, so that you can read its logs: remove it by its name, as in `drc rm debian`, before running `up` again without the option. The choice is made when the container is created: `up --keep-cmd` refuses one that exists with another command than its image.
+
+The image has to start without any setting, since drc has no option for environment variables: `postgres`, for example, ends at once because it wants a password.
+
 ## Scripting
 
 `ls --json` and `status --json` print one JSON document on stdout, and nothing else there. Warnings and errors go to stderr, and the exit code is 1 when there is no document:

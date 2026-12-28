@@ -1,6 +1,6 @@
 module main
 
-import cli { Command }
+import cli { Command, Flag }
 import net.unix
 import os
 import state
@@ -96,7 +96,7 @@ fn parsed(arguments []string) App {
 				mut app := App{}
 				app.read_flags(cmd)
 				os.setenv('DRC_TEST_UP', [cmd.flags.get_string('host')!, cmd.args.join(' '),
-					app.published_ports.join(' '), app.json.str()].join(','), true)
+					app.published_ports.join(' '), app.json.str(), app.keep_cmd.str()].join(','), true)
 			}
 		}
 	}
@@ -110,6 +110,7 @@ fn parsed(arguments []string) App {
 		host:            seen[0]
 		published_ports: seen[2].fields()
 		json:            seen[3] == 'true'
+		keep_cmd:        seen[4] == 'true'
 		selection:       Selection{
 			name: seen[1]
 		}
@@ -126,7 +127,14 @@ fn test_the_flags_of_up_reach_it() {
 		assert app.host == 'a', arguments.str()
 		assert app.published_ports == ['8081:8080', ':80'], arguments.str()
 		assert app.selection.name == 'alpine b', arguments.str()
+		assert !app.keep_cmd
 	}
+}
+
+fn test_keep_cmd_reaches_up() {
+	app := parsed(['--host', 'a', 'up', '--keep-cmd', 'nginx'])
+	assert app.keep_cmd
+	assert app.selection.name == 'nginx'
 }
 
 fn test_what_belongs_to_the_container_is_not_spelled_out() {
@@ -157,6 +165,63 @@ fn test_ls_and_status_can_print_json() {
 		}
 	}
 	check_global_flags(['x', 'ls', '--json=1'])!
+	assert switches('up') == ['keep-cmd']
+	check_global_flags(['up', '--publish=8081:80', '--keep-cmd', 'alpine'])!
+	check_global_flags(['up', '--keep-cmd=true', 'alpine'])!
+	for value in ['', '1', 'yes', 'TRUE'] {
+		mut message := ''
+		check_global_flags(['up', '--keep-cmd=${value}', 'alpine']) or { message = err.msg() }
+		assert message.contains('--keep-cmd takes no value'), value
+	}
+}
+
+fn test_the_flags_of_a_verb_reach_it() {
+	mut app := App{}
+	app.read_flags(Command{
+		flags: [Flag{
+			flag:          .bool
+			name:          'keep-cmd'
+			default_value: ['true']
+		}, Flag{
+			flag:          .bool
+			name:          'json'
+			default_value: ['true']
+		}, Flag{
+			flag:          .string_array
+			name:          'publish'
+			default_value: ['8080', ':80']
+		}]
+	})
+	assert app.keep_cmd
+	assert app.json
+	assert app.published_ports == ['8080', ':80']
+	app.read_flags(Command{})
+	assert !app.keep_cmd && !app.json && app.published_ports == []
+}
+
+fn test_a_flag_after_the_operands_is_not_a_name() {
+	// `drc up alpine --keep-cmd` would create `drc---keep-cmd`.
+	for command in drc_command().commands.filter(it.name in ['up', 'ls', 'status']) {
+		for flag in command.flags {
+			for spelling in ['--${flag.name}', '--${flag.name}=x'] {
+				misplaced := misplaced_flag(Command{ ...command, args: ['alpine', spelling] }) or { '' }
+				assert misplaced == '--${flag.name}'
+			}
+		}
+	}
+	up := drc_command().commands.filter(it.name == 'up')[0]
+	assert misplaced_flag(Command{ ...up, args: ['alpine', '-p'] })? == '-p'
+	assert misplaced_flag(Command{ ...up, args: ['alpine', 'keep-cmd'] }) == none
+
+	for flag, example in {
+		'--keep-cmd':  '--keep-cmd <distro>'
+		'--publish':   '--publish <port> <distro>'
+		'-p':          '-p <port> <distro>'
+		'--host':      '--host <ssh-host> <distro>'
+		'--container': '--container <name> <distro>'
+	} {
+		assert misplaced_message('drc up', up.usage, flag).contains('`drc up ${example}'), flag
+	}
 }
 
 fn test_a_mistyped_mapping_is_not_cut() {
@@ -310,7 +375,9 @@ fn test_a_supplied_name_is_brought_under_the_prefix() {
 }
 
 fn test_names_that_a_shell_would_interpret_are_refused() {
-	for hostile in ['a;id', 'a b', 'a\$(id)', 'a|b', '"q"', '', 'drc-'] {
+	// The last ones are mistyped flags, or flags that the verb does not have.
+	for hostile in ['a;id', 'a b', 'a\$(id)', 'a|b', '"q"', '', 'drc-', '--keep_cmd', '-p8080',
+		'-'] {
 		managed_name(hostile) or { continue }
 		assert false, 'container name ${hostile} should have been refused'
 	}

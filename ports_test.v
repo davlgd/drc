@@ -78,7 +78,7 @@ fn with_host(recorded []int, body fn (host Host, mut app App) !) ! {
 	host := Host{
 		root: root
 	}
-	for directory in ['open', 'containers'] {
+	for directory in ['open', 'containers', 'commands'] {
 		os.mkdir_all(os.join_path(root, directory))!
 	}
 	os.write_file(os.join_path(root, 'ssh'), fake_ssh)!
@@ -251,6 +251,13 @@ fn answer(root string, request string) (int, string) {
 		return 200, '[${listed.join(',')}]'
 	}
 	if path.starts_with('/containers/create') {
+		// What the engine takes from the image when it is not asked for another.
+		command := if request.contains('"Cmd":') {
+			request.all_after('"Cmd":').all_before(']') + ']'
+		} else {
+			own_command(root)
+		}
+		os.write_file(os.join_path(root, 'commands', path.all_after('name=')), command) or {}
 		mut ports := []string{}
 		parts := request.all_after('"PortBindings":{').split('/tcp":[')
 		for i in 1 .. parts.len {
@@ -285,6 +292,13 @@ fn answer(root string, request string) (int, string) {
 			os.mv(interlude, os.join_path(root, 'busy')) or {}
 		}
 	}
+	if path.starts_with('/images/') && path.ends_with('/json') {
+		// By its identifier, unless it is asked for to be pulled.
+		if path.contains('sha256') && os.exists(os.join_path(root, 'image-removed')) {
+			return 404, '{"message":"No such image"}'
+		}
+		return 200, '{"Config":{"Cmd":${own_command(root)}}}'
+	}
 	if path == '/version' {
 		if os.exists(os.join_path(root, 'no-version')) {
 			return 500, '{"message":"no answer"}'
@@ -312,7 +326,13 @@ fn answer(root string, request string) (int, string) {
 		os.rm(file) or {}
 		return 204, ''
 	}
+	if path.ends_with('/exec') {
+		return 409, '{"message":"cannot run a command in it"}'
+	}
 	if path.ends_with('/start') {
+		if content.starts_with('running') {
+			return 304, ''
+		}
 		// The reasons why the next ones do not start.
 		failures := os.join_path(root, 'failures')
 		reasons := os.read_lines(failures) or { [] }
@@ -348,7 +368,36 @@ fn answer(root string, request string) (int, string) {
 	for port, hosts in by_port {
 		bindings << '"${port}/tcp":[${hosts.join(',')}]'
 	}
-	return 200, '{"Config":{"Image":"${image}"},"HostConfig":{"PortBindings":{${bindings.join(',')}}}}'
+	command := os.read_file(os.join_path(root, 'commands', name)) or {
+		'["tail","-f","/dev/null"]'
+	}
+	mut is_running := content.starts_with('running')
+	if left := os.read_file(os.join_path(root, 'lasts')) {
+		// Ends after this many looks.
+		is_running = left.int() > 0
+		os.write_file(os.join_path(root, 'lasts'), (left.int() - 1).str()) or {}
+		if !is_running {
+			os.write_file(file, 'exited ${content.all_after(' ')}') or {}
+		}
+	}
+	if os.exists(os.join_path(root, 'slow')) {
+		// What it tells is old when it arrives.
+		time.sleep(settling_time + 100 * time.millisecond)
+	}
+	mut start := 0
+	if count := os.read_file(os.join_path(root, 'starts')) {
+		// Started again before each look.
+		start = count.int() + 1
+		os.write_file(os.join_path(root, 'starts'), start.str()) or {}
+	}
+	is_restarting := os.exists(os.join_path(root, 'restarting'))
+	exit_code := if is_running { 0 } else { 3 }
+	condition := '{"Running":${is_running},"Restarting":${is_restarting},"ExitCode":${exit_code},"StartedAt":"${start}"}'
+	return 200, '{"Id":"id-of-${name}","Image":"sha256:1234","State":${condition},"Config":{"Image":"${image}","Cmd":${command}},"HostConfig":{"PortBindings":{${bindings.join(',')}}}}'
+}
+
+fn own_command(root string) string {
+	return os.read_file(os.join_path(root, 'own-command')) or { '["serve","--all"]' }
 }
 
 fn client_of(app &App) &engine.Client {
@@ -1283,6 +1332,274 @@ fn test_a_host_that_forwards_nothing_is_not_asked_about_its_ports() {
 		// The list of the containers would fail.
 		os.write_file(os.join_path(host.root, 'containers', 'drc-wedges'), 'running ')!
 		assert app.sync_ports(client_of(app), [])! == []
+	})!
+}
+
+fn (h Host) command(name string) string {
+	return os.read_file(os.join_path(h.root, 'commands', name)) or { 'none' }
+}
+
+fn test_a_container_runs_the_command_of_drc_or_that_of_its_image() {
+	with_host([], fn (host Host, mut app App) ! {
+		mut watch := time.new_stopwatch()
+		up_action(mut app, ['alpine', 'a'])!
+		// Nothing to watch.
+		assert watch.elapsed() < settling_time
+		assert host.command('drc-a') == '["tail","-f","/dev/null"]'
+
+		app.keep_cmd = true
+		watch.restart()
+		up_action(mut app, ['alpine', 'b'])!
+		assert watch.elapsed() >= settling_time
+		assert host.command('drc-b') == '["serve","--all"]'
+
+		// It runs already, but may have just started.
+		watch.restart()
+		up_action(mut app, ['alpine', 'b'])!
+		assert watch.elapsed() >= settling_time
+
+		// A stopped one runs the same command again, whatever `up` says.
+		app.keep_cmd = false
+		host.has('drc-a', 'exited')!
+		watch.restart()
+		up_action(mut app, ['alpine', 'a'])!
+		assert watch.elapsed() < settling_time
+		host.has('drc-b', 'exited')!
+		watch.restart()
+		up_action(mut app, ['alpine', 'b'])!
+		assert watch.elapsed() >= settling_time
+		assert host.command('drc-b') == '["serve","--all"]'
+	})!
+}
+
+fn test_up_says_that_the_command_of_the_image_has_ended() {
+	for looks in ['0', '3'] {
+		with_host([], fn [looks] (host Host, mut app App) ! {
+			app.state.container = 'drc-before'
+			app.state.save()!
+			app.keep_cmd = true
+			app.published_ports = [web.str()]
+			os.write_file(os.join_path(host.root, 'lasts'), looks)!
+			message := failure_of(fn [mut app] () ! {
+				up_action(mut app, ['alpine', 'a'])!
+			})
+			assert message.contains('stopped at once: its command ended with exit code 3'), message
+			assert message.contains('docker logs drc-a'), message
+			assert state.load('myhost')!.container == 'drc-before'
+			assert host.open() == []
+			// The user may want to know why.
+			assert os.exists(os.join_path(host.root, 'containers', 'drc-a'))
+		})!
+	}
+}
+
+fn test_a_service_is_reachable_on_its_port() {
+	// What README.md and docs/design.md say.
+	assert settling_time == time.second
+	with_host([], fn (host Host, mut app App) ! {
+		app.keep_cmd = true
+		app.published_ports = ['${web}:6379']
+		assert up_action(mut app, ['redis', 'a'])! == 0
+		assert client_of(app).container_creation('drc-a')!.ports == [engine.Port{web, 6379}]
+		assert host.open() == both(web)
+	})!
+	// Its port is lost while drc watches the command.
+	with_host([], fn (host Host, mut app App) ! {
+		app.keep_cmd = true
+		app.published_ports = ['${web}:6379']
+		loser := spawn fn (host Host) ! {
+			for !os.exists(os.join_path(host.root, 'containers', 'drc-a')) {
+				time.sleep(10 * time.millisecond)
+			}
+			host.refuses(both(web))!
+			mut other := new_app('myhost')!
+			other.close_port(web)!
+		}(host)
+		message := failure_of(fn [mut app] () ! {
+			up_action(mut app, ['redis', 'a'])!
+		})
+		loser.wait()!
+		assert message.contains('not everything it publishes is reachable'), message
+	})!
+}
+
+fn test_a_command_that_restarts_in_a_loop_does_not_last() {
+	with_host([], fn (host Host, mut app App) ! {
+		host.runs('drc-a')!
+		os.write_file(os.join_path(host.root, 'commands', 'drc-a'), '["bash"]')!
+		os.write_file(os.join_path(host.root, 'restarting'), '')!
+		message := failure_of(fn [mut app] () ! {
+			up_action(mut app, ['alpine', 'a'])!
+		})
+		assert message.contains('stopped at once'), message
+	})!
+	// The engine is so quick that every look finds it running.
+	with_host([], fn (host Host, mut app App) ! {
+		app.keep_cmd = true
+		os.write_file(os.join_path(host.root, 'starts'), '0')!
+		message := failure_of(fn [mut app] () ! {
+			up_action(mut app, ['alpine', 'a'])!
+		})
+		assert message.contains('ended and was started again'), message
+		assert message.contains('docker logs drc-a'), message
+	})!
+}
+
+fn test_enter_says_that_the_command_has_ended() {
+	// At once, or once its port is open.
+	for looks in ['0', '2'] {
+		with_host([], fn [looks] (host Host, mut app App) ! {
+			host.has('drc-a', 'exited', web)!
+			app.state.container = 'drc-a'
+			app.state.save()!
+			os.write_file(os.join_path(host.root, 'lasts'), looks)!
+			message := failure_of(fn [mut app] () ! {
+				enter_action(mut app, [])!
+			})
+			assert message.contains('stopped at once: its command ended with exit code 3'), message
+			assert message.contains('docker logs drc-a'), message
+			assert host.open() == []
+			requests := os.read_lines(os.join_path(host.root, 'requests'))!
+			assert requests.any(it.starts_with('forward')) == (looks == '2'), requests.str()
+		})!
+	}
+}
+
+fn test_a_slow_answer_is_not_the_last_look() {
+	with_host([], fn (host Host, mut app App) ! {
+		app.keep_cmd = true
+		os.write_file(os.join_path(host.root, 'slow'), '')!
+		os.write_file(os.join_path(host.root, 'lasts'), '1')!
+		message := failure_of(fn [mut app] () ! {
+			up_action(mut app, ['alpine', 'a'])!
+		})
+		assert message.contains('stopped at once'), message
+	})!
+}
+
+fn test_up_does_not_take_another_container_for_the_one_it_started() {
+	// Replaced while drc watches it.
+	for exists in [false, true] {
+		with_host([], fn [exists] (host Host, mut app App) ! {
+			if exists {
+				host.has('drc-a', 'exited')!
+				os.write_file(os.join_path(host.root, 'commands', 'drc-a'), own_command(host.root))!
+			}
+			app.state.container = 'drc-before'
+			app.state.save()!
+			app.keep_cmd = true
+			other := spawn fn (host Host) ! {
+				path := os.join_path(host.root, 'containers', 'drc-a')
+				for !(os.read_file(path) or { '' }).starts_with('running') {
+					time.sleep(10 * time.millisecond)
+				}
+				os.write_file(os.join_path(host.root, 'replaced'), '')!
+			}(host)
+			message := failure_of(fn [mut app] () ! {
+				up_action(mut app, ['alpine', 'a'])!
+			})
+			other.wait()!
+			assert message.contains('No such container'), message
+			assert message.contains('drc-a was started, but its command may not last: run the same command again'), message
+			assert state.load('myhost')!.container == 'drc-before'
+		})!
+	}
+	// Replaced since drc looked at it.
+	with_host([], fn (host Host, mut app App) ! {
+		host.has('drc-a', 'exited')!
+		os.write_file(os.join_path(host.root, 'replaced'), '')!
+		message := failure_of(fn [mut app] () ! {
+			up_action(mut app, ['alpine', 'a'])!
+		})
+		assert message.contains('removed by someone else'), message
+		assert message.contains('No such container'), message
+		assert os.read_file(os.join_path(host.root, 'containers', 'drc-a'))!.starts_with('exited')
+	})!
+}
+
+fn test_up_says_that_a_service_does_not_start_again() {
+	with_host([], fn (host Host, mut app App) ! {
+		host.has('drc-a', 'exited')!
+		// An image that only has an entrypoint.
+		os.write_file(os.join_path(host.root, 'commands', 'drc-a'), 'null')!
+		app.state.socket = '/run/podman/podman.sock'
+		os.write_file(os.join_path(host.root, 'lasts'), '1')!
+		message := failure_of(fn [mut app] () ! {
+			up_action(mut app, ['alpine', 'a'])!
+		})
+		assert message.contains('podman logs drc-a'), message
+	})!
+}
+
+fn test_a_command_that_ends_is_noticed_every_time() {
+	for own in ['["serve"]', '["tail","-f","/dev/null"]'] {
+		for status in ['running', 'exited'] {
+			with_host([], fn [own, status] (host Host, mut app App) ! {
+				host.has('drc-a', status)!
+				os.write_file(os.join_path(host.root, 'own-command'), own)!
+				os.write_file(os.join_path(host.root, 'commands', 'drc-a'), own)!
+				// Once for its creation, once for its state.
+				os.write_file(os.join_path(host.root, 'lasts'), '2')!
+				app.keep_cmd = true
+				message := failure_of(fn [mut app] () ! {
+					up_action(mut app, ['alpine', 'a'])!
+				})
+				assert message.contains('stopped at once'), message
+				assert state.load('myhost')!.container == ''
+			})!
+		}
+	}
+}
+
+fn test_keep_cmd_wants_the_command_of_the_image() {
+	with_host([], fn (host Host, mut app App) ! {
+		app.keep_cmd = true
+		up := fn [mut app] () ! {
+			up_action(mut app, ['alpine', 'a'])!
+		}
+		has := fn [host] (command string, own string) ! {
+			host.has('drc-a', 'exited')!
+			os.write_file(os.join_path(host.root, 'commands', 'drc-a'), command)!
+			os.write_file(os.join_path(host.root, 'own-command'), own)!
+		}
+		kept := '["tail","-f","/dev/null"]'
+		for command, own in {
+			kept:                   '["serve"]'
+			'["sleep","infinity"]': '["serve"]'
+			'["sleep"]':            'null'
+			'null':                 '["serve"]'
+		} {
+			has(command, own)!
+			message := failure_of(up)
+			assert message.contains('without the command of its image'), message
+			assert message.contains('drc --host myhost rm drc-a'), message
+			// Nothing is done to it.
+			assert os.read_file(os.join_path(host.root, 'containers', 'drc-a'))!.starts_with('exited')
+		}
+		for command, own in {
+			kept:        kept
+			'["serve"]': '["serve"]'
+			'null':      'null'
+		} {
+			has(command, own)!
+			assert failure_of(up) == ''
+		}
+
+		// Nothing is wrong with the container when the connection is lost.
+		os.write_file(os.join_path(host.root, 'closes-at'), '/images/sha256%3A1234/json')!
+		lost := failure_of(up)
+		assert lost.contains('looking at the image of drc-a'), lost
+		assert !lost.contains('rm drc-a'), lost
+		os.symlink(os.join_path(host.root, 'engine.sock'), app.state.local_socket())!
+		os.rm(os.join_path(host.root, 'closes-at'))!
+
+		// The tag may lead to another image since then, or the image be gone.
+		has(kept, '["serve"]')!
+		os.write_file(os.join_path(host.root, 'image-removed'), '')!
+		message := failure_of(up)
+		assert message.contains('No such image'), message
+		assert message.contains('drc --host myhost rm drc-a'), message
+		assert state.load('myhost')!.container == 'drc-a'
 	})!
 }
 

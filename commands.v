@@ -3,6 +3,7 @@ module main
 import engine
 import os
 import state
+import time
 import tunnel
 
 // container_marker is the prefix a `cp` argument uses to mean "inside the
@@ -83,6 +84,9 @@ fn (mut a App) start(mut client engine.Client, name string, image string, asked 
 	if with_registry(existing.image) !in [image, '${image}:latest'] {
 		return error('${name} already exists, from ${existing.image}: remove it with ${removal(a.host, name)} or pick another name')
 	}
+	if a.keep_cmd {
+		a.check_command(client, name, existing)!
+	}
 	ports := a.existing_ports(name, asked, existing.ports)!
 	a.reserve_ports(client, name, ports) or {
 		if ports.any(it.host !in a.state.ports && (tunnel.is_open(it.host) || tunnel.is_answered(it.host))) {
@@ -90,19 +94,79 @@ fn (mut a App) start(mut client engine.Client, name string, image string, asked 
 		}
 		return err
 	}
-	a.restart(client, name)!
+	a.restart(client, existing.id, name) or {
+		if engine.is_not_found(err) {
+			return error('${name} was removed by someone else before it could start: run the same command again (${err.msg()})')
+		}
+		return err
+	}
+	// Even one that ran already: another drc may have just started it.
+	if a.keep_cmd || existing.cmd != keep_alive[..] {
+		a.watch_command(client, existing.id, name)!
+	}
 	return existing.ports, ports
 }
 
 // restart starts a container that exists, unless it runs already. The user may not
 // have chosen its ports, and cannot change them.
-fn (a &App) restart(client &engine.Client, name string) ! {
-	client.start_container(name, name) or {
+fn (a &App) restart(client &engine.Client, id string, name string) ! {
+	client.start_container(id, name) or {
 		if engine.is_port_taken(err) {
 			return error('${a.start_failure(err).msg()} (free that port on ${a.host}, or remove the container and what it holds with ${removal(a.host, name)})')
 		}
 		return err
 	}
+}
+
+// check_command refuses a container that has another command than its image, since
+// only a new one can run it. An image may well have the same command as drc.
+fn (a &App) check_command(client &engine.Client, name string, existing engine.Creation) ! {
+	advice := 'remove it with ${removal(a.host, name)} or pick another name'
+	own := client.image_command(existing.image_id) or {
+		if !engine.is_not_found(err) {
+			return error('looking at the image of ${name}: ${err.msg()}')
+		}
+		return error('${name} already exists, and its image does not say whether it has its command (${err.msg()}): ${advice}')
+	}
+	if existing.cmd != own {
+		return error('${name} already exists, without the command of its image, and only a new container can run it: ${advice}')
+	}
+}
+
+// watch_command makes sure that a container lasts, when it does not run the command
+// of drc. Many images have a shell for command, which ends at once without a
+// terminal.
+fn (a &App) watch_command(client &engine.Client, id string, name string) ! {
+	watch := time.new_stopwatch()
+	mut started_at := ''
+	for {
+		// Before asking, since the answer may take long and tell an old state.
+		is_last := watch.elapsed() >= settling_time
+		current := client.container_state(id, name) or {
+			return error('${err.msg()} (${name} was started, but its command may not last: run the same command again)')
+		}
+		a.check_lasts(current, name)!
+		// Another client may have asked the engine to do so.
+		if started_at !in ['', current.started_at] {
+			return error('${name} does not last: its command ended and was started again. ${a.logs_advice(name)}')
+		}
+		if is_last {
+			return
+		}
+		started_at = current.started_at
+		time.sleep(100 * time.millisecond)
+	}
+}
+
+// check_lasts refuses a container whose command has ended just after its start.
+fn (a &App) check_lasts(current engine.ContainerState, name string) ! {
+	if !current.running || current.restarting {
+		return error('${name} stopped at once: its command ended with exit code ${current.exit_code}. ${a.logs_advice(name)}')
+	}
+}
+
+fn (a &App) logs_advice(name string) string {
+	return '`${engine_cli(a.state.socket)} logs ${name}` on ${a.host} may say why, and ${removal(a.host, name)} removes it'
 }
 
 // start_failure makes clear on which machine a port is in use, for an error that
@@ -130,11 +194,12 @@ fn (mut a App) create(mut client engine.Client, name string, image string, asked
 			}
 			a.reserve_ports(client, name, asked) or { return with_way_out(err, asked) }
 		}
-		id := client.create_container(name, image, keep_alive[..], ports)!
+		command := if a.keep_cmd { []string{} } else { keep_alive[..] }
+		id := client.create_container(name, image, command, ports)!
 		// By its identifier: another client may have replaced it under the same name.
 		client.start_container(id, name) or {
 			if engine.is_not_found(err) {
-				return error('${name} was removed by someone else before it could start: run the same command again')
+				return error('${name} was removed by someone else before it could start: run the same command again (${err.msg()})')
 			}
 			if !engine.is_port_taken(err) {
 				return error('${err.msg()} (${name} was created but may not be running: ${removal(a.host, name)} removes it, to try again with something else)')
@@ -152,6 +217,9 @@ fn (mut a App) create(mut client engine.Client, name string, image string, asked
 				continue
 			}
 			return failure
+		}
+		if a.keep_cmd {
+			a.watch_command(client, id, name)!
 		}
 		return ports
 	}
@@ -269,7 +337,7 @@ fn enter_action(mut app App, _args []string) !int {
 	// Make sure the container is running before handing over to ssh, which
 	// would otherwise report the engine's error instead of drc's.
 	mut client := app.connect()!
-	app.restart(client, container)!
+	app.restart(client, container, container)!
 	// One that was stopped had its ports closed.
 	creation := client.container_creation(container) or {
 		// The shell does not need them, so this is not a reason to refuse it.
@@ -286,7 +354,18 @@ fn enter_action(mut app App, _args []string) !int {
 	mut shell := '/bin/sh'
 	probe := client.exec(container, engine.ExecOptions{
 		cmd: ['test', '-x', '/bin/bash']
-	}) or { 1 }
+	}) or {
+		// The command of the container may have ended at once. When the engine does not
+		// say so, the shell is still worth a try.
+		if current := client.container_state(container, container) {
+			app.check_lasts(current, container) or {
+				// Its ports may have been opened while it still ran.
+				app.announce_ports(client, container, [])
+				return err
+			}
+		}
+		1
+	}
 	if probe == 0 {
 		shell = '/bin/bash'
 	}

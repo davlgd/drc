@@ -3,6 +3,7 @@ module main
 import engine
 import os
 import state
+import time
 import tunnel
 
 // name_prefix marks the containers drc manages. `ls` lists only these, and
@@ -14,6 +15,10 @@ const name_prefix = 'drc-'
 // nothing. `tail -f /dev/null` exists in every base image, including ones
 // without a full coreutils.
 const keep_alive = ['tail', '-f', '/dev/null']!
+
+// settling_time is how long the own command of an image has to run before `up`
+// calls the container ready.
+const settling_time = time.second
 
 // image_aliases spell out distributions whose image name differs from the
 // name people use for them.
@@ -30,6 +35,8 @@ struct App {
 	// published_ports are the ports `up` was asked to publish, as typed.
 mut:
 	published_ports []string
+	// keep_cmd asks `up` for the own command of the image.
+	keep_cmd bool
 	// json asks `ls` and `status` for an output that scripts can read.
 	json      bool
 	host      string
@@ -346,6 +353,10 @@ fn removal(host string, name string) string {
 fn managed_name(name string) !string {
 	if name == '' || name == name_prefix {
 		return error('a container name is required')
+	}
+	// The engine would take `drc---keep_cmd`, but nobody means it.
+	if name.starts_with('-') {
+		return error('container name `${name}` starts with a dash: an option must be one that drc knows, before the operands')
 	}
 	full := if name.starts_with(name_prefix) { name } else { name_prefix + name }
 	if !is_safe_name(full) {

@@ -37,8 +37,9 @@ pub struct ContainerSummary {
 }
 
 pub struct CreateRequest {
-	image       string                 @[json: 'Image']
-	cmd         []string               @[json: 'Cmd']
+	image string @[json: 'Image']
+	// cmd is left out to keep the command of the image.
+	cmd         ?[]string              @[json: 'Cmd']
 	hostname    string                 @[json: 'Hostname']
 	exposed     map[string]EmptyObject @[json: 'ExposedPorts']
 	host_config HostConfig             @[json: 'HostConfig']
@@ -85,8 +86,8 @@ pub fn (c &Client) ensure_image(reference string) ! {
 	c.pull_image(reference)!
 }
 
-// create_container creates a container named name from reference, running cmd, and
-// returns its identifier.
+// create_container creates a container named name from reference, and returns its
+// identifier. It runs cmd, or the own command of the image when cmd is empty.
 //
 // Each published port is bound to the host's loopback interface, never to a public
 // one: reaching it is the tunnel's job, not the network's.
@@ -123,7 +124,7 @@ fn create_request(name string, reference string, cmd []string, ports []Port) Cre
 
 	return CreateRequest{
 		image:       reference
-		cmd:         cmd
+		cmd:         if cmd.len > 0 { cmd } else { ?[]string(none) }
 		hostname:    name
 		exposed:     exposed
 		host_config: HostConfig{
@@ -151,12 +152,26 @@ pub fn taken_port(err IError) int {
 }
 
 // start_container starts a created or stopped container. Starting one that is
-// already running is not an error. The identifier may be its name, for one that this
-// drc has not created.
+// already running is not an error.
 pub fn (c &Client) start_container(id string, name string) ! {
 	c.do(method: 'POST', path: '/containers/${escape(id)}/start') or {
 		return error_with_code('starting ${name}: ${err.msg()}', err.code())
 	}
+}
+
+// container_state tells whether a container runs, and how it ended if not.
+pub fn (c &Client) container_state(id string, name string) !ContainerState {
+	response := c.do(path: '/containers/${escape(id)}/json') or {
+		return error('looking at ${name}: ${err.msg()}')
+	}
+	return json2.decode[StateBody](response.body.bytestr())!.state
+}
+
+// image_command returns the own command of an image, which is empty when it only has
+// an entrypoint.
+pub fn (c &Client) image_command(reference string) ![]string {
+	response := c.do(path: '/images/${escape(reference)}/json')!
+	return json2.decode[ImageBody](response.body.bytestr())!.config.cmd or { []string{} }
 }
 
 // remove_container deletes a container, stopping it first if needed.
@@ -181,8 +196,13 @@ pub fn (c &Client) discard_container(id string) ! {
 pub struct Creation {
 pub:
 	exists bool
+	id     string
 	// image is empty for a container that was not made from one.
 	image string
+	// image_id does not change when the tag moves to another image.
+	image_id string
+	// cmd is empty when the image only has an entrypoint.
+	cmd []string
 	// ports are those bound to the loopback of the host. They are read here
 	// rather than in the list of containers, where some versions of Podman
 	// merge the ones that follow each other.
@@ -218,19 +238,43 @@ fn decode_creation(body string) !Creation {
 	}
 	ports.sort(a.host < b.host)
 	return Creation{
-		exists: true
-		image:  inspected.config.image
-		ports:  ports
+		exists:   true
+		id:       inspected.id
+		image:    inspected.config.image
+		image_id: inspected.image_id
+		cmd:      inspected.config.cmd or { []string{} }
+		ports:    ports
 	}
 }
 
 pub struct InspectBody {
+	id          string        @[json: 'Id']
+	image_id    string        @[json: 'Image']
 	config      InspectConfig @[json: 'Config']
 	host_config HostConfig    @[json: 'HostConfig']
 }
 
 pub struct InspectConfig {
-	image string @[json: 'Image']
+	image string    @[json: 'Image']
+	cmd   ?[]string @[json: 'Cmd']
+}
+
+pub struct ImageBody {
+	config InspectConfig @[json: 'Config']
+}
+
+pub struct StateBody {
+	state ContainerState @[json: 'State']
+}
+
+pub struct ContainerState {
+pub:
+	running bool @[json: 'Running']
+	// restarting is set, with running, while the engine waits before it runs a command
+	// that has ended again, as another client may have asked for.
+	restarting bool   @[json: 'Restarting']
+	exit_code  int    @[json: 'ExitCode']
+	started_at string @[json: 'StartedAt']
 }
 
 // list_containers returns the containers whose name starts with prefix,

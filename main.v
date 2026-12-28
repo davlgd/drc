@@ -103,6 +103,11 @@ what to fix.'
 		abbrev:      'p'
 		description: 'Forward a container port here: 8080, 8081:8080 or :8080 (repeatable)'
 	})
+	up.add_flag(Flag{
+		flag:        .bool
+		name:        'keep-cmd'
+		description: 'Run the own command of the image, such as a service'
+	})
 
 	mut list := Command{
 		name:        'ls'

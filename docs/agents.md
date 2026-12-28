@@ -8,7 +8,7 @@ Everything an agent needs from such a place, this tool gives it, and gives it in
 
 ## A container in a third of a second
 
-About a third of a second for `up` when the image is already on the host, and roughly 200 ms for each command afterwards.
+About a third of a second for `up` when the image is already on the host, and roughly 200 ms for each command afterwards. `up` takes a second more, every time, for a container created with `--keep-cmd`, to see whether its command lasts.
 
 That second figure is dominated by the engine's own `exec`, which costs the same when measured directly on the host. A bare API round trip is an order of magnitude cheaper, so the transport itself adds only tens of milliseconds.
 

@@ -32,6 +32,12 @@ The socket is looked for in this order, least privilege first:
 
 The first that exists wins, and the engine it belongs to decides which CLI `enter` hands the terminal to. When it is the rootful one, `doctor` says so rather than letting you discover later what you forwarded.
 
+## The command of a container
+
+A container stops with its command, and that of a distribution is a shell, which ends at once without a terminal. drc runs `tail -f /dev/null` instead, unless `up --keep-cmd` asks for the command of the image: drc then leaves it out of its request, and the engine takes it from the image. The entrypoint of the image is never changed.
+
+Nothing records the choice. The engine tells which command a container has, and `up` watches for a second any container that does not have the one of drc, even when it ran already, since another drc may have just started it. A command that ends later is not noticed: `ls` shows the container as stopped, and `up` starts it again.
+
 ## Published ports
 
 `up --publish 8080` binds the container's port 8080 to `127.0.0.1:8080` on the remote host — never to a public interface — and forwards it through the tunnel, so the same number answers on your machine. With `--publish 8081:8080`, that number is 8081, on the host and here. It is always the same on both sides, so one number is enough to follow a port, and only the engine knows which one of the container it leads to.
