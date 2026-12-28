@@ -918,6 +918,20 @@ fn accepts(arguments []string) ! {
 	}
 }
 
+fn test_the_examples_of_the_help_are_commands_that_drc_accepts() {
+	root := drc_command()
+	mut examples := root.examples.clone()
+	for command in root.commands {
+		examples << command.examples
+	}
+	assert examples.len > 10
+	for example in examples {
+		// One of them sends the output of another command.
+		line := example.all_after(' | drc ').trim_string_left('drc ')
+		accepts(line.all_before(' <').fields()) or { assert false, '${example}: ${err.msg()}' }
+	}
+}
+
 fn test_the_page_for_agents_only_holds_commands_that_drc_accepts() {
 	page := agents_page()
 	mut count := 0
