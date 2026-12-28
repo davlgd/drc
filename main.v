@@ -47,7 +47,8 @@ them: stdout and stderr stay apart, and exit codes come back intact.'
 			'drc ls --json',
 			'echo "print(1)" | drc x sh -c "cat > /tmp/one.py"',
 		]
-		learn_more:    'AI agents: `drc help agents` prints short instructions for this version.
+		learn_more:    'AI agents: `drc help agents` prints short instructions for this version. When
+AI_AGENT is set, `up` says whether the container is shared or existed already.
 
 Exit codes: `x` and `sh` return the one of the command, or 125 when drc fails.
 The other commands return 1 when drc fails.
