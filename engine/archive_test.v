@@ -132,6 +132,10 @@ fn test_a_new_destination_takes_the_shape_of_the_archive() {
 	below := os.join_path(root, 'below')
 	assert extract(archive_of([], 'name')!, below + '/') == ''
 	assert os.read_file(os.join_path(below, 'name'))! == 'payload'
+	// A file that is there already is neither a directory nor replaced.
+	os.write_file(file, 'original')!
+	assert extract(archive_of([], 'name')!, file + '/') != ''
+	assert os.read_file(file)! == 'original'
 
 	mut writer := ustar.new_writer()
 	writer.add_dir('name', 0o755)!

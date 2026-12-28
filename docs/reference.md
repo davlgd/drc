@@ -104,6 +104,17 @@ When drc picks the port of a new container, it tries up to three numbers.
 - The choice is made when the container is created. `up --keep-cmd` refuses a container that has another command than its image.
 - After a stop, `up` starts the service again, with or without the option.
 
+## Copying files
+
+A colon marks the path in the container. `cp` takes one source, a file or a directory.
+
+- **Into a container:** the destination is a directory that exists, where the copy keeps its name, as in `drc cp ./run.sh :/tmp/`.
+- **Out of a container:** `drc cp :/etc/hostname new/` writes `new/hostname`, and creates `new` if needed.
+- **Without the slash:** `drc cp :/etc/hostname new` writes a file named `new`, unless `new` is a directory.
+- **A directory keeps its name:** with or without the slash, `drc cp :/work/project new` writes the files it holds in `new/project`.
+
+A copy loses some things, such as symlinks: see [the limitations](limitations.md).
+
 ## Removing a container
 
 `rm` removes the container that you name, or else the selected one, or else the session one. It stops it if needed.
