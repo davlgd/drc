@@ -1,4 +1,5 @@
-# Checks the Markdown files when some change, and the code when anything else does.
+# Checks the Markdown files when some change, and the code when anything else does, or the
+# page that the binary holds.
 name: CI
 
 on:
@@ -47,7 +48,10 @@ jobs:
             if [ -z "$gone" ]; then
               grep -qE "$documents|^\.github/workflows/ci\.yml$" <<< "$files" || markdown=false
             fi
-            grep -qvE "$documents" <<< "$files" || code=false
+            # `drc help agents` prints this page, and the tests check it.
+            if ! grep -qvE "$documents" <<< "$files" && ! grep -qx docs/agents.md <<< "$files"; then
+              code=false
+            fi
           fi
           echo "markdown=$markdown" >> "$GITHUB_OUTPUT"
           echo "code=$code" >> "$GITHUB_OUTPUT"
@@ -141,6 +145,13 @@ jobs:
           refused 'takes no --container' --container gnu down
           DRC_CONTAINER='a;b' refused 'DRC_CONTAINER: ' down
 
+      - name: Page for agents
+        run: |
+          cp docs/agents.md "$RUNNER_TEMP"
+          rm docs/agents.md
+          ./drc help agents | diff - "$RUNNER_TEMP/agents.md"
+          mv "$RUNNER_TEMP/agents.md" docs
+
       # `x` and `sh` have to tell a failure of drc from one of the command.
       - name: Exit codes
         run: |
@@ -207,3 +218,10 @@ jobs:
 
       - name: Build
         run: v -prod . -o drc
+
+      - name: Page for agents
+        run: |
+          cp docs/agents.md "$RUNNER_TEMP"
+          rm docs/agents.md
+          ./drc help agents | diff - "$RUNNER_TEMP/agents.md"
+          mv "$RUNNER_TEMP/agents.md" docs

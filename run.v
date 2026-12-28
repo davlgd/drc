@@ -221,17 +221,29 @@ fn resolve_host(flag_value string) string {
 fn help_command() Command {
 	return Command{
 		name:        'help'
-		usage:       '[command]'
-		description: 'print this text, or the help of one command'
+		usage:       '[command | agents]'
+		description: 'print this text, the help of a command, or `agents`'
 		execute:     print_help
 	}
 }
 
-// print_help renders the root help, or the help of the one command named.
+// agents_page returns what `help agents` prints: the page of the documentation, so that
+// there is a single text. A build without `-prod` does not hold it, and reads the file
+// of the sources: hence a function, or every command would need them.
+fn agents_page() string {
+	return $embed_file('docs/agents.md').to_string()
+}
+
+// print_help renders the root help, the page for agents, or the help of the one command
+// named.
 fn print_help(cmd Command) ! {
 	root := if cmd.parent != unsafe { nil } { cmd.parent } else { &cmd }
 
 	if cmd.args.len > 0 {
+		if cmd.args[0] == 'agents' {
+			print(agents_page())
+			return
+		}
 		for sub in root.commands {
 			if sub.name == cmd.args[0] || sub.alias == cmd.args[0] {
 				print(sub.help_message())

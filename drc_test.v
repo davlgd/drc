@@ -893,3 +893,55 @@ fn test_a_flag_that_drc_does_not_have_is_refused_before_the_verb() {
 		assert message == expected, arguments
 	}
 }
+
+// accepts fails when drc would refuse a command line before it does anything.
+fn accepts(arguments []string) ! {
+	check_global_flags(arguments)!
+	check_verb(arguments)!
+	check_known_flags(arguments)!
+	index := verb_index(arguments) or { return error('no verb') }
+	verb := drc_command().commands.filter(it.name == arguments[index])[0]
+	if arguments[..index].any(it.starts_with(container_flag)) {
+		Selection{'drc-a', container_flag}.check_verb_use(verb.name)!
+	}
+	mut operands := arguments[index + 1..].clone()
+	if !verb.disable_flags {
+		for flag in operands.filter(it.starts_with('-')) {
+			if !verb.flags.any(flag == '--${it.name}') {
+				return error('${verb.name} has no ${flag}')
+			}
+		}
+		operands = operands.filter(!it.starts_with('-'))
+	}
+	if operands.len < verb.usage.count('<') {
+		return error('usage: ${verb.usage}')
+	}
+}
+
+fn test_the_page_for_agents_only_holds_commands_that_drc_accepts() {
+	page := agents_page()
+	mut count := 0
+	for block in page.split('```bash\n')[1..] {
+		for line in block.all_before('```').split_into_lines() {
+			// The last one reads an archive.
+			command := if line.starts_with('drc ') { line } else { line.all_after(' | ') }
+			assert command.starts_with('drc '), line
+			accepts(command.fields()[1..].filter(it != '</dev/null'))!
+			count++
+		}
+	}
+	assert count > 5
+	for refused in ['--container a doctor', 'ls --jsno', 'cp ./project', 'up', '--container a',
+		'run x'] {
+		accepts(refused.fields()) or { continue }
+		assert false, refused
+	}
+	// Those that the text names.
+	for mention in page.split('`drc ')[1..] {
+		arguments := mention.all_before('`').fields()
+		check_global_flags(arguments)!
+		check_verb(arguments)!
+	}
+	// An agent reads all of it each time.
+	assert page.len < 4000
+}
