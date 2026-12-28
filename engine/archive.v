@@ -272,7 +272,7 @@ fn add_entry(mut writer ustar.Writer, path string, name string) !int {
 	if os.is_link(path) {
 		return 1
 	}
-	// Tools such as make compare dates to know what changed since the last copy.
+	// Tools such as make compare the date of a source with that of its output.
 	mtime := os.file_last_mod_unix(path)
 	if os.is_dir(path) {
 		writer.add_dir(name, executable_mode, mtime: mtime)!

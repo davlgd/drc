@@ -70,8 +70,8 @@ The server in the container has to listen on `0.0.0.0`, not only on its own `loc
 ```console
 $ drc up --publish 8080 alpine
 $ drc sh 'apk add --quiet python3 && mkdir -p /www && echo "<h1>hello</h1>" > /www/index.html'
-$ drc x sh -c 'cd /www && nohup python3 -m http.server 8080 --bind 0.0.0.0 &'
-$ curl http://localhost:8080/
+$ drc sh 'python3 -m http.server 8080 --bind 0.0.0.0 --directory /www </dev/null >/tmp/www.log 2>&1 &'
+$ curl --silent --retry 5 --retry-all-errors http://localhost:8080/
 <h1>hello</h1>
 ```
 
@@ -115,6 +115,8 @@ Named volumes stay. You can only add them with the engine.
 | `2` | drc was run without a verb |
 
 `125` means that drc does not know the result. If the connection was lost, the command may still be running.
+
+It may also be running after a signal stopped drc, as Ctrl-C does. Your shell then reports a code of its own, such as `130` or `143`.
 
 A command can also return `125` itself, but few do. A line that starts with `drc:` on stderr is not always a failure: it can be a warning.
 
