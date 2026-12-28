@@ -47,10 +47,9 @@ Much bigger tools, aimed at reproducible development environments with editor in
 
 System containers with their own init and SSH server. If what you want is a machine rather than a process, these are the right answer, and plain `ssh` then works with no tool in between. The trade-off is that they are a second piece of infrastructure to run and maintain.
 
+## Where drc fits
 
-# Where drc fits
-
-## Disposable infrastructure for AI agents
+### Disposable infrastructure for AI agents
 
 This is the case it was built for. An agent that writes code needs somewhere to run it that is not your laptop: a place to compile against another distribution, install a package tree it should not install on your machine, or run a test suite as root.
 
@@ -64,7 +63,7 @@ Everything an agent needs from such a place, this tool gives it, and gives it in
 
 The same properties serve a CI job or a shell script; agents are simply the users least able to recover from a tool that lies about what happened.
 
-## More generally
+### More generally
 
 It is worth using when **all** of these are true:
 
@@ -87,4 +86,3 @@ And it is worth being explicit about **where it loses**:
 Where it wins, it wins on the same three things throughout: nothing to install, arguments that arrive as written, and one SSH connection for a whole session rather than one per call.
 
 If you need any of the right-hand column, take the right-hand column. This tool is small on purpose.
-

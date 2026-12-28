@@ -43,8 +43,8 @@ Download the binary for your platform from the [releases page](https://github.co
 
 Or build it from a checkout — V 0.5.3 or later, no dependencies to fetch:
 
-```console
-$ v -prod . -o drc
+```bash
+v -prod . -o drc
 ```
 
 ## Requirements
@@ -69,13 +69,13 @@ Host names go through your `~/.ssh/config`, so aliases, keys, jump hosts and age
 
 ## Using it
 
-```console
-$ drc --host myhost up debian     # once per session
-$ drc x apt-get update            # then just work
-$ drc sh 'apt-get install -y jq && jq --version'
-$ drc cp ./data.json :/tmp/
-$ drc cp :/tmp/result.json ./
-$ drc rm                          # done
+```bash
+drc --host myhost up debian     # once per session
+drc x apt-get update            # then just work
+drc sh 'apt-get install -y jq && jq --version'
+drc cp ./data.json :/tmp/
+drc cp :/tmp/result.json ./
+drc rm                          # done
 ```
 
 | Command | What it does |
@@ -108,13 +108,13 @@ Commands go to the session container, which is the one of the last `up` that did
 
 To work in another container, or to be sure that nobody changes yours, select it with `--container <name>` for one invocation, or with `DRC_CONTAINER` for one shell:
 
-```console
-$ drc --container gnu up debian           # creates drc-gnu, the session stays where it is
-$ drc --container gnu x cat /etc/os-release
+```bash
+drc --container gnu up debian           # creates drc-gnu, the session stays where it is
+drc --container gnu x cat /etc/os-release
 
-$ export DRC_CONTAINER=gnu                # or once for the whole shell
-$ drc x cat /etc/os-release
-$ drc rm                                  # removes drc-gnu
+export DRC_CONTAINER=gnu                # or once for the whole shell
+drc x cat /etc/os-release
+drc rm                                  # removes drc-gnu
 ```
 
 - The flag wins over the variable, which wins over the session. An empty `DRC_CONTAINER` counts as unset, whereas an empty `--container` is refused.
@@ -140,9 +140,9 @@ $ curl http://localhost:8080/
 
 When that number is already taken, or when several containers use the same one, choose another for your machine, or let drc pick a free one:
 
-```console
-$ drc up --publish 8081:8080 debian a     # localhost:8081 leads to port 8080 of drc-a
-$ drc up --publish :8080 debian b         # `up` says which port it picked, and so does `status`
+```bash
+drc up --publish 8081:8080 debian a     # localhost:8081 leads to port 8080 of drc-a
+drc up --publish :8080 debian b         # `up` says which port it picked, and so does `status`
 ```
 
 The flag is repeatable — `--publish 8080 --publish 5432` — and `-p` is its short form. The ports of every running container of drc on the host are forwarded, not only those of the session one, and `status` lists them while the tunnel is open. `rm` closes those of the container it removes.
@@ -221,6 +221,12 @@ true
 **Commands hang, or the tunnel looks stale** — `drc down` closes every tunnel to that host, including any left behind by a deleted state file, and the next command opens a fresh one. `status` reports without opening anything, so it will not undo a `down`.
 
 **Anything else** — `drc doctor` checks the prerequisites in order and stops at the first one that fails, with the command that fixes it.
+
+## Contributing
+
+Report a bug or ask a question in the [issues](https://github.com/davlgd/drc/issues).
+
+To change the code, read [docs/development.md](docs/development.md). Coding agents also follow [AGENTS.md](AGENTS.md).
 
 ## License
 

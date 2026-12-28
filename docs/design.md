@@ -2,7 +2,7 @@
 
 drc asks the remote host which engine socket it has, then has `ssh` forward a socket of its own to it:
 
-```
+```text
 drc --HTTP--> ~/.drc/<host>.sock ==ssh -L==> the engine socket on the host
 ```
 
@@ -48,7 +48,7 @@ The engine already knows which ports the containers publish, so drc does not kee
 
 These changes go to the ssh process that is already running, through its control socket (`ssh -O forward` and `ssh -O cancel`), so they interrupt nothing. `up` opens the ports before it creates the container, so one that is taken stops it early. drc asks for `127.0.0.1` and `[::1]` by name, because ssh is otherwise content with one of them when another program holds the other, and `localhost` may mean either. The state records a port before it is opened and until it is closed, so that an interrupted drc leaves none open that the next one cannot close. It also says when a new tunnel does not carry its ports yet: the next command finishes the work.
 
-# State
+## State
 
 `~/.drc/` (mode 0700) holds:
 
@@ -60,4 +60,3 @@ These changes go to the ssh process that is already running, through its control
 The session is shared by everything that uses the host, so it is only a default: `--container` and `DRC_CONTAINER` take precedence, and an `up` that uses them does not move it. Several drc may run at once, so they take turns to open the tunnel and to change the record, with a lock on `<host>.json.lock`, and read the record again once they have it. When several start together, the first opens the tunnel and the others use it. They wait for up to a minute, and say so on stderr after two seconds. `down` does not wait, so that it can close a tunnel on which another drc is stuck. It does not end the ssh call that looks for the engine socket: a drc blocked there has to be interrupted.
 
 Deleting the directory loses nothing that `up` cannot rebuild. Run `drc down` first, though, or the tunnels it recorded become unnameable — `down` sweeps the process table for them, but only while it knows which host to look for. Without the record of a host, the next command that connects to it also closes the tunnel it finds there, since that one still holds the published ports: a command running through it is interrupted.
-
