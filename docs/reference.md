@@ -108,7 +108,7 @@ When drc picks the port of a new container, it tries up to three numbers.
 
 A colon marks the path in the container. `cp` takes one source, a file or a directory.
 
-- **Into a container:** the destination is a directory that exists, where the copy keeps its name, as in `drc cp ./run.sh :/tmp/`.
+- **Into a container:** the destination is a directory that exists, where the copy keeps its name, as in `drc cp ./run.sh :/tmp/`. Podman creates it if it is missing, and Docker refuses.
 - **Out of a container:** `drc cp :/etc/hostname new/` writes `new/hostname`, and creates `new` if needed.
 - **Without the slash:** `drc cp :/etc/hostname new` writes a file named `new`, unless `new` is a directory.
 - **A directory keeps its name:** with or without the slash, `drc cp :/work/project new` writes the files it holds in `new/project`.
@@ -129,7 +129,7 @@ Named volumes stay. You can only add them with the engine.
 | --- | --- |
 | The command's own | `x` and `sh`, when the command ran |
 | The shell's own, or `255` when ssh fails | `enter`, once the shell is asked for |
-| The engine's, `126` with Docker | `x` and `sh`, when it cannot start the command, such as a program that does not exist |
+| The engine's: `126` (Docker), `127` (Podman) | `x` and `sh`, when it cannot start the command, such as a program that does not exist |
 | `125` | `x` and `sh`, when drc failed: it says why on stderr |
 | `1` | the other commands, when drc failed: it says why on stderr, or on stdout for `doctor` |
 | `2` | drc was run without a verb |

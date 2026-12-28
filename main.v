@@ -154,7 +154,7 @@ pipe, a variable or a redirection in the container.
 
 The exit code is the one of the command, or 125 when drc fails. The result of
 the command is then not known. When the command cannot start, as for an unknown
-program, the code comes from the engine: 126 with Docker.
+program, the code comes from the engine: 126 with Docker, 127 with Podman.
 
 An input that is not a terminal goes to the command. Add </dev/null when there is
 none to send, or a command that reads it may wait forever.
@@ -198,7 +198,8 @@ Stopping drc does not stop the command in the container.'
 				'drc cp :/work/project/report.txt ./',
 			]
 			learn_more:  'Into the container, the destination is a directory that exists: the first
-example creates /work/project. Symlinks are skipped, and drc says how many.
+example creates /work/project. The copy keeps its name. Podman creates a missing
+directory, and Docker refuses. Symlinks are skipped, and drc says how many.
 
 Out of it, symlinks and other hard links are skipped without a word, and files
 lose their executable bit and their date. An archive keeps them all:
