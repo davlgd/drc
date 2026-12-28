@@ -92,7 +92,7 @@ fn test_a_refusal_to_start_the_command_keeps_its_status() {
 		conn.close() or {}
 	}(mut listener)
 	mut refused := false
-	new(path).stream_exec('id', stdin: -1) or { refused = is_about_the_target(err) }
+	new(path).stream_exec('id', stdin: -1) or { refused = err.code() == 409 }
 	server.wait()
 	assert refused
 }

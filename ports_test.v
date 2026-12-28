@@ -331,7 +331,9 @@ fn answer(root string, request string) (int, string) {
 		return 204, ''
 	}
 	if path.ends_with('/exec') {
-		return 409, '{"message":"cannot run a command in it"}'
+		// Podman has another status than Docker.
+		status := if os.exists(os.join_path(root, 'podman')) { 500 } else { 409 }
+		return status, '{"message":"cannot run a command in it"}'
 	}
 	if path.contains('/archive?') {
 		if os.exists(os.join_path(root, 'not-a-directory')) {
@@ -2316,6 +2318,11 @@ fn test_a_command_that_cannot_run_says_what_to_do() {
 					action(mut app, ['true'])!
 				}) == expected
 			}
+			os.write_file(os.join_path(host.root, 'podman'), '')!
+			assert failure_of(fn [mut app] () ! {
+				exec_action(mut app, ['true'])!
+			}) == expected
+			os.rm(os.join_path(host.root, 'podman'))!
 		}
 		for action in [exec_action, enter_action] {
 			assert failure_of(fn [action, mut app] () ! {

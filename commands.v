@@ -316,7 +316,7 @@ fn (mut a App) exec(command []string) !int {
 		// The words of the engine differ from one to the other, and do not tell what
 		// to do.
 		said := err
-		if engine.is_about_the_target(said) {
+		if engine.is_refusal(said) {
 			return error(a.not_ready(client, container) or { return said })
 		}
 		return said
@@ -369,7 +369,7 @@ fn (a &App) upload_failure(client &engine.Client, name string, source string, de
 	same_name := !nameless && os.base(target) == copied && is_plain_word(os.dir(target))
 	if !engine.is_not_found(refusal) {
 		// The status is that of any failure, so the words of the engine come first.
-		if same_name && refusal.code() >= 400 {
+		if same_name && engine.is_refusal(refusal) {
 			return error('${refusal.msg()}. If ${target} is a file, give `:${os.dir(target)}` instead: `cp` copies into a directory, without renaming')
 		}
 		return refusal

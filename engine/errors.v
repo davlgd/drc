@@ -31,10 +31,10 @@ pub fn is_not_found(err IError) bool {
 	return err.code() == 404
 }
 
-// is_about_the_target reports whether the engine refused because of what a request was
-// about, such as a container that does not exist or does not run.
-pub fn is_about_the_target(err IError) bool {
-	return err.code() in [404, 409]
+// is_refusal reports whether the engine refused a request. The status does not tell why:
+// for a container that is stopped, Docker answers 409 and Podman 500.
+pub fn is_refusal(err IError) bool {
+	return err.code() >= 400
 }
 
 // is_answer reports whether err is what the engine said, rather than the failure to
