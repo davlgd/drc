@@ -78,11 +78,11 @@ fn (mut a App) start(mut client engine.Client, name string, image string, asked 
 		return ports, ports
 	}
 	if existing.image == '' {
-		return error('${name} already exists, and was not made from an image: remove it with ${removal(a.host, name)} or pick another name')
+		return error('${name} already exists, and was not made from an image: remove the container and what it holds with ${removal(a.host, name)} or pick another name')
 	}
 	// Another client may have used a short name, which Docker keeps.
 	if with_registry(existing.image) !in [image, '${image}:latest'] {
-		return error('${name} already exists, from ${existing.image}: remove it with ${removal(a.host, name)} or pick another name')
+		return error('${name} already exists, from ${existing.image}: remove the container and what it holds with ${removal(a.host, name)} or pick another name')
 	}
 	if a.keep_cmd {
 		a.check_command(client, name, existing)!
@@ -121,7 +121,7 @@ fn (a &App) restart(client &engine.Client, id string, name string) ! {
 // check_command refuses a container that has another command than its image, since
 // only a new one can run it. An image may well have the same command as drc.
 fn (a &App) check_command(client &engine.Client, name string, existing engine.Creation) ! {
-	advice := 'remove it with ${removal(a.host, name)} or pick another name'
+	advice := 'remove the container and what it holds with ${removal(a.host, name)} or pick another name'
 	own := client.image_command(existing.image_id) or {
 		if !engine.is_not_found(err) {
 			return error('looking at the image of ${name}: ${err.msg()}')
@@ -166,7 +166,7 @@ fn (a &App) check_lasts(current engine.ContainerState, name string) ! {
 }
 
 fn (a &App) logs_advice(name string) string {
-	return '`${engine_cli(a.state.socket)} logs ${name}` on ${a.host} may say why, and ${removal(a.host, name)} removes it'
+	return '`${engine_cli(a.state.socket)} logs ${name}` on ${a.host} may say why, and ${removal(a.host, name)} removes the container and what it holds'
 }
 
 // start_failure makes clear on which machine a port is in use, for an error that

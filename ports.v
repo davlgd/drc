@@ -121,9 +121,9 @@ fn (a &App) existing_ports(name string, asked []engine.Port, published []engine.
 fn refusal(host string, name string, port engine.Port, published []engine.Port) string {
 	others := published.filter(it.container == port.container).map(it.host.str())
 	if others.len > 0 {
-		return '${name} already exists and publishes its port ${port.container} on ${others.join(', ')}, not on ${port.host}: use that one, or remove the container with ${removal(host, name)}, or pick another name'
+		return '${name} already exists and publishes its port ${port.container} on ${others.join(', ')}, not on ${port.host}: use that one, or remove the container and what it holds with ${removal(host, name)}, or pick another name'
 	}
-	return '${name} already exists and does not publish its port ${port.container} on a fixed port of 127.0.0.1, which only a new container can: remove it with ${removal(host, name)} or pick another name'
+	return '${name} already exists and does not publish its port ${port.container} on a fixed port of 127.0.0.1, which only a new container can: remove the container and what it holds with ${removal(host, name)} or pick another name'
 }
 
 // picked_lines tells which ports were found for those that drc was to pick.
@@ -163,7 +163,7 @@ fn (a &App) publishers(client &engine.Client, among []engine.Container) ![]Publi
 		// One removed since then has no ports either.
 		creation := client.container_creation(container.name) or {
 			// Going on without it would close its ports.
-			return error('reading the ports of ${container.name}: ${err.msg()} (if it is damaged, remove it with ${removal(a.host, container.name)})')
+			return error('reading the ports of ${container.name}: ${err.msg()} (if it is damaged, remove the container and what it holds with ${removal(a.host, container.name)})')
 		}
 		if creation.ports.len > 0 {
 			containers << Published{container.name, creation.image, creation.ports}

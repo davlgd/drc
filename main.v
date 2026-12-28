@@ -173,7 +173,7 @@ what to fix.'
 		Command{
 			name:        'rm'
 			usage:       '[name]'
-			description: '[name] — remove a container (selected or session)'
+			description: '[name] — remove a container and its anonymous volumes (selected or session)'
 			execute:     fn (cmd Command) ! {
 				dispatch(cmd, 0, 1, remove_action)
 			}
