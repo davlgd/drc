@@ -24,9 +24,9 @@ v -prod . -o drc      # v test does not compile the command tree
 Only use a host your owner gave you for this. Give drc its own state instead of sharing the `~/.drc` of your owner, and its own container, and always clean up, even after a failure. Run it all in one shell: with `DRC_HOME` unset, drc would write its state in the current directory.
 
 ```bash
-export DRC_HOST=<ssh-host>
+export DRC_HOST=myhost           # the one you were given
 export DRC_HOME=$(mktemp -d /tmp/drc.XXXXXX)    # short: the path of a socket is limited to 87 characters
-export DRC_CONTAINER=<unique-name>
+export DRC_CONTAINER="agent-${DRC_HOME##*.}"  # the random end of DRC_HOME
 HOME=$DRC_HOME ./drc up alpine
 HOME=$DRC_HOME ./drc x cat /etc/alpine-release </dev/null
 HOME=$DRC_HOME ./drc rm
