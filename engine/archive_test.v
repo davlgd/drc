@@ -875,3 +875,25 @@ fn test_a_failed_copy_says_which_side_stopped_it() {
 	assert failure.contains('no such file'), failure
 	assert os.ls(destination)! == []
 }
+
+fn test_a_copy_into_a_container_keeps_the_dates() {
+	root := scratch('dates')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	directory := os.join_path(root, 'source')
+	file := os.join_path(directory, 'file')
+	os.mkdir(directory)!
+	os.write_file(file, 'payload')!
+	os.utime(file, 1_700_000_000, 1_700_000_000)!
+	os.utime(directory, 1_600_000_000, 1_600_000_000)!
+
+	archive, _ := pack(directory)!
+	// Where the header of an entry holds its date.
+	date := fn [archive] (entry int) i64 {
+		start := entry * ustar.block_size + 136
+		return archive[start..start + 11].bytestr().parse_int(8, 64) or { -1 }
+	}
+	assert date(0) == 1_600_000_000
+	assert date(1) == 1_700_000_000
+}

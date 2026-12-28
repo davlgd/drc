@@ -69,3 +69,21 @@ fn test_a_path_that_cannot_be_split_is_refused() {
 	}
 	assert false, 'an unsplittable path should be refused'
 }
+
+fn test_a_date_is_kept_within_what_the_field_holds() {
+	for mtime, field in {
+		i64(1_700_000_000): '14524770400'
+		0:                  '00000000000'
+		-1:                 '00000000000'
+		1 << 40:            '77777777777'
+	} {
+		mut writer := new_writer()
+		writer.add_file('a', 0o644, []u8{}, mtime: mtime)!
+		writer.add_dir('b', 0o755, mtime: mtime)!
+		archive := writer.bytes()
+		for header in [archive[..block_size], archive[block_size..2 * block_size]] {
+			assert header[mtime_offset..mtime_offset + 11].bytestr() == field
+			assert header[mtime_offset + 11] == 0
+		}
+	}
+}

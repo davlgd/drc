@@ -45,17 +45,27 @@ pub fn new_writer() Writer {
 	return Writer{}
 }
 
+// latest_mtime is the last date that fits its field, in the year 2242.
+const latest_mtime = i64(0o77777777777)
+
+// Dates holds when an entry was last modified, as a Unix time.
+@[params]
+pub struct Dates {
+pub:
+	mtime i64
+}
+
 // add_file appends a regular file entry.
-pub fn (mut w Writer) add_file(name string, mode u32, content []u8) ! {
-	w.add_header(name, mode, u64(content.len), type_file)!
+pub fn (mut w Writer) add_file(name string, mode u32, content []u8, dates Dates) ! {
+	w.add_header(name, mode, dates.mtime, u64(content.len), type_file)!
 	w.blocks << content
 	w.pad(content.len)
 }
 
 // add_dir appends a directory entry. Directories carry no content, but
 // recording them preserves empty ones and their permissions.
-pub fn (mut w Writer) add_dir(name string, mode u32) ! {
-	w.add_header(name.trim_right('/') + '/', mode, 0, type_dir)!
+pub fn (mut w Writer) add_dir(name string, mode u32, dates Dates) ! {
+	w.add_header(name.trim_right('/') + '/', mode, dates.mtime, 0, type_dir)!
 }
 
 // bytes closes the archive with the two empty blocks that mark its end and
@@ -66,7 +76,7 @@ pub fn (w &Writer) bytes() []u8 {
 	return out
 }
 
-fn (mut w Writer) add_header(name string, mode u32, size u64, kind u8) ! {
+fn (mut w Writer) add_header(name string, mode u32, mtime i64, size u64, kind u8) ! {
 	prefix, base := split_name(name)!
 
 	mut header := []u8{len: block_size}
@@ -75,7 +85,7 @@ fn (mut w Writer) add_header(name string, mode u32, size u64, kind u8) ! {
 	put_octal(mut header, uid_offset, 8, 0)
 	put_octal(mut header, gid_offset, 8, 0)
 	put_octal(mut header, size_offset, size_width, size)
-	put_octal(mut header, mtime_offset, 12, 0)
+	put_octal(mut header, mtime_offset, 12, representable(mtime))
 	header[typeflag_offset] = kind
 	put_text(mut header, magic_offset, magic_width, 'ustar\0')
 	put_text(mut header, version_offset, version_width, '00')
@@ -89,6 +99,14 @@ fn (mut w Writer) add_header(name string, mode u32, size u64, kind u8) ! {
 	put_checksum(mut header)
 
 	w.blocks << header
+}
+
+// representable brings a date to the nearest one that its field can hold.
+fn representable(mtime i64) u64 {
+	if mtime < 0 {
+		return 0
+	}
+	return u64(if mtime > latest_mtime { latest_mtime } else { mtime })
 }
 
 // pad completes the last data block with zeroes, since tar only ever moves
