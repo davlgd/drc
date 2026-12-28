@@ -40,7 +40,7 @@ The checks are:
 
 - **Markdown:** [markdownlint](https://github.com/DavidAnson/markdownlint) for the syntax, and [Better README](https://github.com/davlgd/better-readme) for the links and the content
 - **Code:** formatting, vetting, tests and an optimised build, on Linux and macOS, with the latest V
-- **Binary:** it refuses a wrong command, host or container, and takes a selected container into account
+- **Binary:** it refuses a wrong command, host or container, takes a selected container into account, and has the right exit codes
 - **Oldest version:** the tests and the build, with V 0.5.3
 
 To check the Markdown files yourself, clone Better README next to this repository, at the `COMMIT` that `ci.yml` gives:

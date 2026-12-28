@@ -144,6 +144,12 @@ fn verbs() []string {
 	return words
 }
 
+// pass_through_verbs returns every word that calls a command which hands all that
+// follows to the container.
+fn pass_through_verbs() []string {
+	return spellings(drc_command().commands.filter(it.disable_flags))
+}
+
 // verb_index finds the verb: the first word that is neither a flag nor the
 // value of a global flag. In `rm exec`, `exec` is a container.
 fn verb_index(arguments []string) ?int {
@@ -164,7 +170,7 @@ fn spelled_out(arguments []string) []string {
 	name := arguments[verb] or { '' }
 	mut written := arguments.clone()
 	for index, argument in arguments {
-		if index > verb && name in spellings(drc_command().commands.filter(it.disable_flags)) {
+		if index > verb && name in pass_through_verbs() {
 			// The rest belongs to the container.
 			break
 		}
@@ -244,7 +250,7 @@ fn print_help(cmd Command) ! {
 // unset variable leaves, would silently act on the host or the container used
 // last.
 fn check_global_flags(arguments []string) ! {
-	pass_through := spellings(drc_command().commands.filter(it.disable_flags))
+	pass_through := pass_through_verbs()
 	verb := verb_index(arguments) or { -1 }
 
 	for index, argument in arguments {
@@ -299,8 +305,59 @@ fn check_global_flags(arguments []string) ! {
 	}
 }
 
+// cli_flags are those that `cli` adds on its own, but only once it parses the
+// arguments.
+const cli_flags = ['--help', '-h', '--version', '-v', '--man']!
+
+// check_known_flags refuses what `cli` would refuse before the verb, but always with 1
+// for exit code: a flag that drc does not have, and one that is given twice.
+fn check_known_flags(arguments []string) ! {
+	verb := verb_index(arguments) or { arguments.len }
+	mut targets := []string{}
+	for index, argument in arguments[..verb] {
+		is_value := index > 0 && is_global_flag(arguments[index - 1])
+			&& !arguments[index - 1].contains('=')
+		if is_value {
+			continue
+		}
+		spelling := argument.all_before('=')
+		if flag := global_flag(argument) {
+			if flag.target in targets {
+				return error('the ${flag.target} is given twice: keep a single ${flag.spellings[0]}')
+			}
+			targets << flag.target
+		} else if spelling !in cli_flags {
+			return error('unknown flag `${spelling}` (try `drc help`)')
+		} else if spelling != argument {
+			return error('${spelling} takes no value')
+		}
+	}
+}
+
+// unknown_result is the exit code of `x` and `sh` when drc fails: the result of the
+// command is not known, and `1` would pass for it. `docker run` does the same.
+const unknown_result = 125
+
+// failure_code returns the exit code of a failure of drc. It reads the command line
+// as typed, since a mistake may be found before the verb is known for sure.
+fn failure_code(arguments []string) int {
+	words := verbs()
+	index := verb_index(arguments) or { arguments.len }
+	mut verb := arguments[index] or { '' }
+	if verb !in words && index > 0 && arguments[index - 1].starts_with('-') {
+		// The value of a mistyped flag, as in `drc --hots myhost x ls`.
+		verb = arguments[index..].filter(it in words)[0] or { '' }
+	}
+	// The value of a flag may be the verb itself, as in `drc --host x ls`.
+	values := arguments[..index].filter(!it.starts_with('-'))
+	if verb in pass_through_verbs() || values.any(it in pass_through_verbs()) {
+		return unknown_result
+	}
+	return 1
+}
+
 @[noreturn]
 fn fail(err IError) {
 	eprintln('drc: ${err.msg()}')
-	exit(1)
+	exit(failure_code(os.args[1..]))
 }

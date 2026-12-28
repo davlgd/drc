@@ -825,3 +825,70 @@ fn test_the_reported_version_is_the_one_of_the_module() {
 	// Both are written by hand, and only one of them reaches the binary.
 	assert vmod.decode(@VMOD_FILE)!.version == version
 }
+
+fn test_a_failure_of_drc_is_not_taken_for_one_of_the_command() {
+	for arguments in [
+		['x', 'true'],
+		['exec', 'true'],
+		['sh', 'true'],
+		['--host', 'myhost', 'x', 'ls'],
+		['--container=gnu', '-H', 'myhost', 'sh'],
+		// Refused before the verb is known.
+		['--verbose', 'x', 'true'],
+		['--hots', 'myhost', 'x', 'ls'],
+		['--host', 'x', 'true'],
+		['--container', 'rm', 'x', 'true'],
+		['--host', 'x'],
+		['--host', 'x', 'ls'],
+		['--host', 'a', '--host', 'b', 'sh'],
+	] {
+		assert failure_code(arguments) == 125, arguments.str()
+	}
+	for arguments in [
+		['up', 'alpine'],
+		['rm', 'exec'],
+		['--host', 'myhost', 'cp', 'x', ':/tmp'],
+		['--container=x', 'ls'],
+		['--verbose', 'ls'],
+		['--hots', 'myhost', 'ls'],
+		['delete'],
+		['delete', 'x'],
+		['--host', 'myhost', 'run', 'x'],
+		['help', 'x'],
+		[]string{},
+	] {
+		assert failure_code(arguments) == 1, arguments.str()
+	}
+}
+
+fn test_a_flag_that_drc_does_not_have_is_refused_before_the_verb() {
+	for arguments in [
+		['--host', '--odd', 'ls'], // its value, which another check refuses
+		['-H', 'myhost', '--container=gnu', 'x', '--verbose'],
+		['--host=myhost', '-h'],
+		['--help'],
+		['--version'],
+		['-v'],
+		['--man'],
+		['ls', '-a'],
+		[]string{},
+	] {
+		check_known_flags(arguments)!
+	}
+	for flag in ['--verbose', '-a', '-', '--', '--hosts=myhost', '-Hmyhost'] {
+		mut message := ''
+		check_known_flags(['--container', 'gnu', flag, 'x', 'true']) or { message = err.msg() }
+		assert message == 'unknown flag `${flag.all_before('=')}` (try `drc help`)'
+	}
+	for arguments, expected in {
+		'--host a --host b x true':          'the host is given twice: keep a single --host'
+		'--host=a -H b x true':              'the host is given twice: keep a single --host'
+		'--container a --container=b sh ls': 'the container is given twice: keep a single --container'
+		'--help=yes x true':                 '--help takes no value'
+		'-v=1 ls':                           '-v takes no value'
+	} {
+		mut message := ''
+		check_known_flags(arguments.fields()) or { message = err.msg() }
+		assert message == expected, arguments
+	}
+}
