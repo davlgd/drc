@@ -8,6 +8,7 @@ The obvious one, and the reason this project exists. SSH flattens its arguments 
 
 ```console
 $ ssh myhost podman exec ctr sh -c 'echo OUT; echo ERR >&2; exit 42'
+             # an empty line: the container only ran `echo`
 ERR          # printed by the host's shell, not by the container
 $ echo $?
 42           # the host's shell exit code, not the command's

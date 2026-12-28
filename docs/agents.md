@@ -60,7 +60,7 @@ drc keeps `1` for its own failures, wrong usage included, and `2` when it is run
 
 ## An output made to be parsed
 
-`drc ls --json` gives the name, image, state and ports of the containers as one JSON document, and `drc status --json` those of the session and the selected one, so an agent does not have to read columns. The [README](../README.md#scripting) describes the keys.
+`drc ls --json` gives the name, image, state and ports of the containers as one JSON document, and `drc status --json` those of the session and the selected one, so an agent does not have to read columns. The [reference](reference.md#json-output) describes the keys.
 
 ## Nothing to provision
 

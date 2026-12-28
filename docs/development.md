@@ -31,7 +31,12 @@ GitHub Actions checks each pull request, and `main` after each merge.
 
 On `main`, it looks at all that changed since the last commit that passed.
 
-When Markdown files change, it checks them. When any other file changes, it checks the code:
+- A change to a Markdown file, or to the settings of these checks, starts the Markdown checks.
+- So does a file that is deleted or renamed, since a link may lead to it.
+- A change to any other file starts the code checks.
+- A change to `ci.yml` starts everything, and so does a change that GitHub cannot list.
+
+The checks are:
 
 - **Markdown:** [markdownlint](https://github.com/DavidAnson/markdownlint) for the syntax, and [Better README](https://github.com/davlgd/better-readme) for the links and the content
 - **Code:** formatting, vetting, tests and an optimised build, on Linux and macOS, with the latest V

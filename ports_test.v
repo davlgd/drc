@@ -1395,7 +1395,7 @@ fn test_up_says_that_the_command_of_the_image_has_ended() {
 }
 
 fn test_a_service_is_reachable_on_its_port() {
-	// What README.md and docs/design.md say.
+	// What docs/reference.md and docs/design.md say.
 	assert settling_time == time.second
 	with_host([], fn (host Host, mut app App) ! {
 		app.keep_cmd = true
