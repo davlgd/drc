@@ -1446,17 +1446,23 @@ fn test_a_command_that_restarts_in_a_loop_does_not_last() {
 }
 
 fn test_enter_says_that_the_command_has_ended() {
-	with_host([], fn (host Host, mut app App) ! {
-		host.has('drc-a', 'exited')!
-		app.state.container = 'drc-a'
-		app.state.save()!
-		os.write_file(os.join_path(host.root, 'lasts'), '0')!
-		message := failure_of(fn [mut app] () ! {
-			enter_action(mut app, [])!
-		})
-		assert message.contains('stopped at once: its command ended with exit code 3'), message
-		assert message.contains('docker logs drc-a'), message
-	})!
+	// At once, or once its port is open.
+	for looks in ['0', '2'] {
+		with_host([], fn [looks] (host Host, mut app App) ! {
+			host.has('drc-a', 'exited', web)!
+			app.state.container = 'drc-a'
+			app.state.save()!
+			os.write_file(os.join_path(host.root, 'lasts'), looks)!
+			message := failure_of(fn [mut app] () ! {
+				enter_action(mut app, [])!
+			})
+			assert message.contains('stopped at once: its command ended with exit code 3'), message
+			assert message.contains('docker logs drc-a'), message
+			assert host.open() == []
+			requests := os.read_lines(os.join_path(host.root, 'requests'))!
+			assert requests.any(it.starts_with('forward')) == (looks == '2'), requests.str()
+		})!
+	}
 }
 
 fn test_a_slow_answer_is_not_the_last_look() {

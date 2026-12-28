@@ -358,7 +358,11 @@ fn enter_action(mut app App, _args []string) !int {
 		// The command of the container may have ended at once. When the engine does not
 		// say so, the shell is still worth a try.
 		if current := client.container_state(container, container) {
-			app.check_lasts(current, container)!
+			app.check_lasts(current, container) or {
+				// Its ports may have been opened while it still ran.
+				app.announce_ports(client, container, [])
+				return err
+			}
 		}
 		1
 	}
