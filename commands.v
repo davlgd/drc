@@ -339,7 +339,8 @@ fn (a &App) upload_failure(client &engine.Client, name string, source string, de
 	plain := is_plain_word(directory)
 	// These two copy what the directory holds, and have no name of their own.
 	nameless := copied in ['.', '..']
-	same_name := plain && !nameless && os.base(target) == copied
+	// Only the parent is suggested, so the name itself may hold any character.
+	same_name := !nameless && os.base(target) == copied && is_plain_word(os.dir(target))
 	if !engine.is_not_found(refusal) {
 		// The status is that of any failure, so the words of the engine come first.
 		if same_name && refusal.code() >= 400 {

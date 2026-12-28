@@ -2342,6 +2342,19 @@ fn test_a_command_that_cannot_run_says_what_to_do() {
 		assert failure_of(fn [file, mut app] () ! {
 			copy_action(mut app, [file, ':work'])!
 		}).ends_with(' x mkdir -p /work` creates it, for a copy at /work/file')
+		spaced := os.join_path(host.root, 'a b')
+		os.write_file(spaced, '')!
+		for name in ['drc-a', 'drc-b'] {
+			app.state.container = name
+			assert failure_of(fn [spaced, mut app] () ! {
+				copy_action(mut app, [spaced, ':/work/a b'])!
+			}).ends_with(' Give `:/work` instead')
+		}
+		app.state.container = 'drc-a'
+		// The parent would be in the advice, so it has to be a plain word.
+		assert failure_of(fn [file, mut app] () ! {
+			copy_action(mut app, [file, ':/a b/file'])!
+		}) == '/a b/file is not a directory of drc-a: `cp` copies into one that exists, without renaming'
 		src := os.join_path(host.root, 'src')
 		os.mkdir(src)!
 		for source in [src, src + '/'] {
